@@ -4,7 +4,7 @@ const cors = require('cors');
 const path = require('path');
 const crypto = require('crypto');
 const bcrypt = require('bcryptjs');
-const { db } = require('./database/db');
+const { db, isUniqueViolation } = require('./database/db');
 const { seedDatabase } = require('./database/seed');
 const { isEmailConfigured, sendVerificationEmail, sendPasswordResetEmail } = require('./services/emailService');
 const { OAuth2Client } = require('google-auth-library');
@@ -41,8 +41,25 @@ app.use(express.json());
 // Serve static frontend files from workspace root
 app.use(express.static(path.join(__dirname)));
 
-// Auto-seed if needed
-seedDatabase();
+let dbReadyPromise = null;
+function ensureDbReady() {
+  if (!dbReadyPromise) {
+    dbReadyPromise = seedDatabase().catch((err) => {
+      dbReadyPromise = null;
+      throw err;
+    });
+  }
+  return dbReadyPromise;
+}
+
+app.use('/api', async (req, res, next) => {
+  try {
+    await ensureDbReady();
+    next();
+  } catch (err) {
+    sendSecureError(res, err, 'Database initialization failed.');
+  }
+});
 
 /* ==========================================================================
    PHASE 4: CRYPTOGRAPHIC SECURITY & SENSITIVE DATA UTILS
@@ -111,17 +128,17 @@ function generatePassHash(passNumber, email, validUntil, passType) {
 /**
  * Issue secure cryptographic session token for authenticated user
  */
-function createSessionToken(userId, req) {
+async function createSessionToken(userId, req) {
   const token = 'bgs_' + crypto.randomBytes(32).toString('hex');
   const ttlHours = parseInt(process.env.BUSGO_SESSION_TTL_HOURS, 10) || 24;
   const expiresAt = new Date(Date.now() + ttlHours * 3600 * 1000).toISOString();
-  const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const ip = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
   const userAgent = (req.headers['user-agent'] || '').slice(0, 200);
 
-  db.prepare(`
+  await db.run(`
     INSERT INTO user_sessions (session_token, user_id, expires_at, ip_address, user_agent)
     VALUES (?, ?, ?, ?, ?)
-  `).run(token, userId, expiresAt, ip, userAgent);
+  `, [token, userId, expiresAt, ip, userAgent]);
 
   return { token, expiresAt };
 }
@@ -129,17 +146,18 @@ function createSessionToken(userId, req) {
 /**
  * Authenticate session token from Authorization: Bearer <token> or query/body
  */
-function authenticateSession(req) {
+async function authenticateSession(req) {
   const authHeader = req.headers.authorization;
   const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : (req.query?.token || req.body?.session_token);
   if (!token) return null;
 
-  const rows = db.prepare(`
+  const nowIso = new Date().toISOString();
+  const rows = await db.all(`
     SELECT s.session_id, s.user_id, s.expires_at, u.name, u.email, u.phone, u.role, u.user_type
     FROM user_sessions s
     JOIN users u ON s.user_id = u.user_id
-    WHERE s.session_token = ? AND datetime(s.expires_at) > datetime('now')
-  `).all(token);
+    WHERE s.session_token = ? AND s.expires_at > ?
+  `, [token, nowIso]);
 
   if (rows.length === 0) return null;
   return rows[0];
@@ -222,18 +240,18 @@ function normalizePhone(phone) {
  * Deduplicate & Normalize passenger accounts (3NF User Registry)
  * Safely resolves existing records by email or phone without triggering constraint collisions
  */
-function getOrCreateUser(name, email, phone) {
+async function getOrCreateUser(name, email, phone, executor = db) {
   const cleanEmail = normalizeEmail(email);
   const cleanPhone = normalizePhone(phone);
   const cleanName = sanitizeInput(name);
 
-  const byEmail = db.prepare('SELECT user_id, name, email, phone FROM users WHERE LOWER(email) = ?').all(cleanEmail);
-  const byPhone = db.prepare('SELECT user_id, name, email, phone FROM users WHERE phone = ?').all(cleanPhone);
+  const byEmail = await executor.all('SELECT user_id, name, email, phone FROM users WHERE LOWER(email) = ?', [cleanEmail]);
+  const byPhone = await executor.all('SELECT user_id, name, email, phone FROM users WHERE phone = ?', [cleanPhone]);
 
   if (byEmail.length > 0 && byPhone.length > 0) {
     if (byEmail[0].user_id === byPhone[0].user_id) {
       const userId = byEmail[0].user_id;
-      db.prepare('UPDATE users SET name = ? WHERE user_id = ?').run(cleanName, userId);
+      await executor.run('UPDATE users SET name = ? WHERE user_id = ?', [cleanName, userId]);
       return userId;
     } else {
       // Prioritize existing email account to maintain referential integrity
@@ -241,26 +259,28 @@ function getOrCreateUser(name, email, phone) {
     }
   } else if (byEmail.length > 0) {
     const userId = byEmail[0].user_id;
-    const phoneHolder = db.prepare('SELECT user_id FROM users WHERE phone = ? AND user_id != ?').all(cleanPhone, userId);
+    const phoneHolder = await executor.all('SELECT user_id FROM users WHERE phone = ? AND user_id != ?', [cleanPhone, userId]);
     if (phoneHolder.length === 0) {
-      db.prepare('UPDATE users SET name = ?, phone = ? WHERE user_id = ?').run(cleanName, cleanPhone, userId);
+      await executor.run('UPDATE users SET name = ?, phone = ? WHERE user_id = ?', [cleanName, cleanPhone, userId]);
     } else {
-      db.prepare('UPDATE users SET name = ? WHERE user_id = ?').run(cleanName, userId);
+      await executor.run('UPDATE users SET name = ? WHERE user_id = ?', [cleanName, userId]);
     }
     return userId;
   } else if (byPhone.length > 0) {
     const userId = byPhone[0].user_id;
-    const emailHolder = db.prepare('SELECT user_id FROM users WHERE LOWER(email) = ? AND user_id != ?').all(cleanEmail, userId);
+    const emailHolder = await executor.all('SELECT user_id FROM users WHERE LOWER(email) = ? AND user_id != ?', [cleanEmail, userId]);
     if (emailHolder.length === 0) {
-      db.prepare('UPDATE users SET name = ?, email = ? WHERE user_id = ?').run(cleanName, cleanEmail, userId);
+      await executor.run('UPDATE users SET name = ?, email = ? WHERE user_id = ?', [cleanName, cleanEmail, userId]);
     } else {
-      db.prepare('UPDATE users SET name = ? WHERE user_id = ?').run(cleanName, userId);
+      await executor.run('UPDATE users SET name = ? WHERE user_id = ?', [cleanName, userId]);
     }
     return userId;
   } else {
-    db.prepare('INSERT INTO users (name, email, phone) VALUES (?, ?, ?)').run(cleanName, cleanEmail, cleanPhone);
-    const newRow = db.prepare('SELECT user_id FROM users WHERE LOWER(email) = ?').all(cleanEmail);
-    return newRow[0].user_id;
+    const inserted = await executor.run(
+      'INSERT INTO users (name, email, phone) VALUES (?, ?, ?) RETURNING user_id',
+      [cleanName, cleanEmail, cleanPhone]
+    );
+    return inserted.lastInsertRowid;
   }
 }
 
@@ -272,14 +292,14 @@ function getOrCreateUser(name, email, phone) {
  * GET /api/stats
  * Real aggregated database metrics (no placeholder or fake counts)
  */
-app.get('/api/stats', (req, res) => {
+app.get('/api/stats', async (req, res) => {
   try {
-    const citiesRow = db.prepare('SELECT COUNT(DISTINCT city) as count FROM stations').all()[0];
-    const stationsRow = db.prepare('SELECT COUNT(*) as count FROM stations').all()[0];
-    const routesRow = db.prepare('SELECT COUNT(*) as count FROM routes').all()[0];
-    const bookingsRow = db.prepare("SELECT COUNT(*) as count FROM bookings WHERE booking_status = 'CONFIRMED'").all()[0];
-    const passesRow = db.prepare("SELECT COUNT(*) as count FROM bus_passes WHERE status = 'ACTIVE'").all()[0];
-    const busesRow = db.prepare('SELECT COUNT(*) as count FROM buses WHERE is_active = 1').all()[0];
+    const citiesRow = await db.get('SELECT COUNT(DISTINCT city) as count FROM stations');
+    const stationsRow = await db.get('SELECT COUNT(*) as count FROM stations');
+    const routesRow = await db.get('SELECT COUNT(*) as count FROM routes');
+    const bookingsRow = await db.get("SELECT COUNT(*) as count FROM bookings WHERE booking_status = 'CONFIRMED'");
+    const passesRow = await db.get("SELECT COUNT(*) as count FROM bus_passes WHERE status = 'ACTIVE'");
+    const busesRow = await db.get('SELECT COUNT(*) as count FROM buses WHERE is_active = 1');
 
     res.json({
       success: true,
@@ -301,11 +321,12 @@ app.get('/api/stats', (req, res) => {
  * GET /api/next-bus
  * Returns the upcoming scheduled departure from the database
  */
-app.get('/api/next-bus', (req, res) => {
+app.get('/api/next-bus', async (req, res) => {
   try {
     const query = `
       SELECT 
         s.schedule_id,
+        s.route_id,
         s.departure_time,
         s.arrival_time,
         s.base_fare,
@@ -329,7 +350,7 @@ app.get('/api/next-bus', (req, res) => {
       ORDER BY s.departure_time ASC
       LIMIT 1
     `;
-    const rows = db.prepare(query).all();
+    const rows = await db.all(query);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, message: 'No schedule found' });
     }
@@ -341,10 +362,10 @@ app.get('/api/next-bus', (req, res) => {
       SELECT st.city, st.station_name, rs.stop_sequence
       FROM route_stops rs
       JOIN stations st ON rs.station_id = st.station_id
-      WHERE rs.route_id = 1
+      WHERE rs.route_id = ?
       ORDER BY rs.stop_sequence ASC
     `;
-    const stops = db.prepare(stopsQuery).all();
+    const stops = await db.all(stopsQuery, [nextBus.route_id]);
 
     res.json({
       success: true,
@@ -366,9 +387,9 @@ app.get('/api/next-bus', (req, res) => {
  * GET /api/stations
  * Normalized stations registry
  */
-app.get('/api/stations', (req, res) => {
+app.get('/api/stations', async (req, res) => {
   try {
-    const stations = db.prepare('SELECT station_id, code, city, station_name, state FROM stations ORDER BY city ASC').all();
+    const stations = await db.all('SELECT station_id, code, city, station_name, state FROM stations ORDER BY city ASC');
     res.json({ success: true, data: stations });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -379,7 +400,7 @@ app.get('/api/stations', (req, res) => {
  * GET /api/routes
  * Normalized operational routes
  */
-app.get('/api/routes', (req, res) => {
+app.get('/api/routes', async (req, res) => {
   try {
     const query = `
       SELECT 
@@ -398,7 +419,7 @@ app.get('/api/routes', (req, res) => {
       JOIN stations dst ON r.destination_station_id = dst.station_id
       ORDER BY r.route_id ASC
     `;
-    const routes = db.prepare(query).all();
+    const routes = await db.all(query);
     res.json({ success: true, data: routes });
   } catch (err) {
     res.status(500).json({ success: false, error: err.message });
@@ -409,7 +430,7 @@ app.get('/api/routes', (req, res) => {
  * GET /api/routes/:routeId
  * Detailed route with ordered waypoints / intermediate stops
  */
-app.get('/api/routes/:routeId', (req, res) => {
+app.get('/api/routes/:routeId', async (req, res) => {
   try {
     const routeId = parseInt(req.params.routeId, 10);
     if (isNaN(routeId)) {
@@ -432,7 +453,7 @@ app.get('/api/routes/:routeId', (req, res) => {
       JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE r.route_id = ?
     `;
-    const routes = db.prepare(routeQuery).all(routeId);
+    const routes = await db.all(routeQuery, [routeId]);
     if (routes.length === 0) {
       return res.status(404).json({ success: false, error: 'Route not found' });
     }
@@ -450,7 +471,7 @@ app.get('/api/routes/:routeId', (req, res) => {
       WHERE rs.route_id = ?
       ORDER BY rs.stop_sequence ASC
     `;
-    const stops = db.prepare(stopsQuery).all(routeId);
+    const stops = await db.all(stopsQuery, [routeId]);
 
     res.json({
       success: true,
@@ -468,7 +489,7 @@ app.get('/api/routes/:routeId', (req, res) => {
  * GET /api/schedules
  * Search schedules for a travel route & date
  */
-app.get('/api/schedules', (req, res) => {
+app.get('/api/schedules', async (req, res) => {
   try {
     const sourceId = req.query.source_id ? parseInt(req.query.source_id, 10) : null;
     const destId = req.query.destination_id ? parseInt(req.query.destination_id, 10) : null;
@@ -518,21 +539,20 @@ app.get('/api/schedules', (req, res) => {
     query += ' ORDER BY s.departure_time ASC';
 
     // 100% Parameterized query execution
-    const schedules = db.prepare(query).all(...params);
+    const schedules = await db.all(query, params);
 
-    // Calculate booked seats and available seats dynamically for each schedule (accounting for all multi-seat bookings)
-    const getBookedSeatsStmt = db.prepare(`
+    const bookedSeatsSql = `
       SELECT DISTINCT seat_number FROM (
         SELECT seat_number FROM booking_passengers 
         WHERE schedule_id = ? AND travel_date = ? AND status = 'CONFIRMED'
         UNION
         SELECT seat_number FROM bookings 
         WHERE schedule_id = ? AND travel_date = ? AND booking_status = 'CONFIRMED'
-      )
-    `);
+      ) AS booked_union
+    `;
 
-    const result = schedules.map(sch => {
-      const bookedRows = getBookedSeatsStmt.all(sch.schedule_id, travelDate, sch.schedule_id, travelDate);
+    const result = await Promise.all(schedules.map(async (sch) => {
+      const bookedRows = await db.all(bookedSeatsSql, [sch.schedule_id, travelDate, sch.schedule_id, travelDate]);
       const bookedSeats = bookedRows.map(r => r.seat_number);
       const availableSeatsCount = sch.total_seats - bookedSeats.length;
 
@@ -542,7 +562,7 @@ app.get('/api/schedules', (req, res) => {
         booked_seats: bookedSeats,
         available_seats_count: availableSeatsCount
       };
-    });
+    }));
 
     res.json({ success: true, count: result.length, data: result });
   } catch (err) {
@@ -554,7 +574,7 @@ app.get('/api/schedules', (req, res) => {
  * GET /api/schedules/:scheduleId/seats
  * Retrieve real seat occupancy map for a specific departure schedule and travel date
  */
-app.get('/api/schedules/:scheduleId/seats', (req, res) => {
+app.get('/api/schedules/:scheduleId/seats', async (req, res) => {
   try {
     const scheduleId = parseInt(req.params.scheduleId, 10);
     const travelDate = sanitizeInput(req.query.travel_date) || new Date().toISOString().split('T')[0];
@@ -563,27 +583,27 @@ app.get('/api/schedules/:scheduleId/seats', (req, res) => {
       return res.status(400).json({ success: false, error: 'Invalid schedule ID' });
     }
 
-    const schRow = db.prepare(`
+    const schRow = await db.all(`
       SELECT s.*, b.total_seats, b.bus_number, b.operator_name, b.bus_type
       FROM schedules s
       JOIN buses b ON s.bus_id = b.bus_id
       WHERE s.schedule_id = ? AND s.is_active = 1
-    `).all(scheduleId);
+    `, [scheduleId]);
 
     if (schRow.length === 0) {
       return res.status(404).json({ success: false, error: 'Schedule not found' });
     }
 
     const schedule = schRow[0];
-    const bookedRows = db.prepare(`
+    const bookedRows = await db.all(`
       SELECT DISTINCT seat_number FROM (
         SELECT seat_number FROM booking_passengers 
         WHERE schedule_id = ? AND travel_date = ? AND status = 'CONFIRMED'
         UNION
         SELECT seat_number FROM bookings 
         WHERE schedule_id = ? AND travel_date = ? AND booking_status = 'CONFIRMED'
-      )
-    `).all(scheduleId, travelDate, scheduleId, travelDate);
+      ) AS booked_union
+    `, [scheduleId, travelDate, scheduleId, travelDate]);
 
     const bookedSeats = bookedRows.map(r => r.seat_number);
     const availableSeatsCount = schedule.total_seats - bookedSeats.length;
@@ -614,8 +634,15 @@ app.get('/api/schedules/:scheduleId/seats', (req, res) => {
  * Book one or multiple bus seats with atomic database transactions,
  * duplicate seat prevention, server-side fare calculation, and passenger validation
  */
-app.post('/api/bookings', (req, res) => {
-  let transactionActive = false;
+app.post('/api/bookings', async (req, res) => {
+  class BookingHttpError extends Error {
+    constructor(status, payload) {
+      super(payload.error || 'Booking error');
+      this.status = status;
+      this.payload = payload;
+    }
+  }
+
   try {
     const { schedule_id, travel_date, email, phone, fare_paid } = req.body;
 
@@ -712,181 +739,158 @@ app.post('/api/bookings', (req, res) => {
     // Sort passengers by seat number
     validatedPassengers.sort((a, b) => a.seat_number - b.seat_number);
     const seatNumbersList = validatedPassengers.map(p => p.seat_number);
+    const sessionUser = await authenticateSession(req);
 
-    // Phase 3: Immediate Transaction Lock to serialize simultaneous requests and eliminate race conditions
-    db.exec('BEGIN IMMEDIATE;');
-    transactionActive = true;
+    const bookingResultPayload = await db.transaction(async (tx) => {
+      const lockClause = tx.isPostgres ? ' FOR UPDATE OF s' : '';
+      const scheduleRow = await tx.all(`
+        SELECT s.*, b.total_seats, b.bus_number, b.operator_name,
+               src.city as source_city, dst.city as destination_city
+        FROM schedules s
+        JOIN buses b ON s.bus_id = b.bus_id
+        JOIN routes r ON s.route_id = r.route_id
+        JOIN stations src ON r.source_station_id = src.station_id
+        JOIN stations dst ON r.destination_station_id = dst.station_id
+        WHERE s.schedule_id = ? AND s.is_active = 1${lockClause}
+      `, [cleanScheduleId]);
 
-    // Verify schedule exists
-    const scheduleRow = db.prepare(`
-      SELECT s.*, b.total_seats, b.bus_number, b.operator_name,
-             src.city as source_city, dst.city as destination_city
-      FROM schedules s
-      JOIN buses b ON s.bus_id = b.bus_id
-      JOIN routes r ON s.route_id = r.route_id
-      JOIN stations src ON r.source_station_id = src.station_id
-      JOIN stations dst ON r.destination_station_id = dst.station_id
-      WHERE s.schedule_id = ? AND s.is_active = 1
-    `).all(cleanScheduleId);
+      if (scheduleRow.length === 0) {
+        throw new BookingHttpError(404, { success: false, error: 'Schedule not found or inactive.' });
+      }
 
-    if (scheduleRow.length === 0) {
-      db.exec('ROLLBACK;');
-      transactionActive = false;
-      return res.status(404).json({ success: false, error: 'Schedule not found or inactive.' });
-    }
+      const schedule = scheduleRow[0];
 
-    const schedule = scheduleRow[0];
+      for (const seatNum of seatNumbersList) {
+        if (seatNum > schedule.total_seats) {
+          throw new BookingHttpError(400, {
+            success: false,
+            error: `Seat ${seatNum} exceeds total bus capacity (${schedule.total_seats} seats).`
+          });
+        }
+      }
 
-    // Validate that no requested seat exceeds bus capacity
-    for (const seatNum of seatNumbersList) {
-      if (seatNum > schedule.total_seats) {
-        db.exec('ROLLBACK;');
-        transactionActive = false;
-        return res.status(400).json({
+      const calculatedTotalFare = Math.round(validatedPassengers.length * schedule.base_fare * 100) / 100;
+
+      if (fare_paid !== undefined && fare_paid !== null) {
+        const submittedFare = Number(fare_paid);
+        if (isNaN(submittedFare) || Math.abs(submittedFare - calculatedTotalFare) > 0.05) {
+          throw new BookingHttpError(400, {
+            success: false,
+            error: `Server-side fare validation failed: submitted fare (₹${fare_paid}) does not match authorized fare for ${validatedPassengers.length} seat(s) (₹${calculatedTotalFare}).`
+          });
+        }
+      }
+
+      const checkSeatSql = `
+        SELECT seat_number FROM (
+          SELECT seat_number FROM booking_passengers
+          WHERE schedule_id = ? AND travel_date = ? AND status = 'CONFIRMED'
+          UNION
+          SELECT seat_number FROM bookings
+          WHERE schedule_id = ? AND travel_date = ? AND booking_status = 'CONFIRMED'
+        ) AS booked_union
+        WHERE seat_number = ?
+      `;
+
+      const conflictedSeats = [];
+      for (const seatNum of seatNumbersList) {
+        const conflict = await tx.all(checkSeatSql, [cleanScheduleId, cleanTravelDate, cleanScheduleId, cleanTravelDate, seatNum]);
+        if (conflict.length > 0) {
+          conflictedSeats.push(seatNum);
+        }
+      }
+
+      if (conflictedSeats.length > 0) {
+        throw new BookingHttpError(409, {
           success: false,
-          error: `Seat ${seatNum} exceeds total bus capacity (${schedule.total_seats} seats).`
+          error: `Seat(s) ${conflictedSeats.join(', ')} already booked for ${cleanTravelDate}. Entire booking rolled back. Please select different seats.`
         });
       }
-    }
 
-    // Server-side fare calculation: Total = count * base_fare (strictly backend-computed)
-    const calculatedTotalFare = Math.round(validatedPassengers.length * schedule.base_fare * 100) / 100;
+      const primaryName = validatedPassengers[0].passenger_name;
+      const userId = sessionUser ? sessionUser.user_id : await getOrCreateUser(primaryName, cleanEmail, cleanPhone, tx);
 
-    // Server-side fare validation: Prevent client tampering with ticket pricing
-    if (fare_paid !== undefined && fare_paid !== null) {
-      const submittedFare = Number(fare_paid);
-      if (isNaN(submittedFare) || Math.abs(submittedFare - calculatedTotalFare) > 0.05) {
-        db.exec('ROLLBACK;');
-        transactionActive = false;
-        return res.status(400).json({
-          success: false,
-          error: `Server-side fare validation failed: submitted fare (₹${fare_paid}) does not match authorized fare for ${validatedPassengers.length} seat(s) (₹${calculatedTotalFare}).`
-        });
-      }
-    }
+      const pnr = 'PNR-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+      const qrToken = 'BG-TKT-' + crypto.randomUUID();
+      const seatsListStr = seatNumbersList.join(', ');
 
-    // Check if ANY requested seat is already booked (Prevents race condition / duplicate booking)
-    const checkSeatStmt = db.prepare(`
-      SELECT seat_number FROM (
-        SELECT seat_number FROM booking_passengers 
-        WHERE schedule_id = ? AND travel_date = ? AND status = 'CONFIRMED'
-        UNION
-        SELECT seat_number FROM bookings 
-        WHERE schedule_id = ? AND travel_date = ? AND booking_status = 'CONFIRMED'
-      )
-      WHERE seat_number = ?
-    `);
-
-    const conflictedSeats = [];
-    for (const seatNum of seatNumbersList) {
-      const conflict = checkSeatStmt.all(cleanScheduleId, cleanTravelDate, cleanScheduleId, cleanTravelDate, seatNum);
-      if (conflict.length > 0) {
-        conflictedSeats.push(seatNum);
-      }
-    }
-
-    if (conflictedSeats.length > 0) {
-      db.exec('ROLLBACK;');
-      transactionActive = false;
-      return res.status(409).json({
-        success: false,
-        error: `Seat(s) ${conflictedSeats.join(', ')} already booked for ${cleanTravelDate}. Entire booking rolled back. Please select different seats.`
-      });
-    }
-
-    // Link to authenticated user if session active, otherwise resolve/create normalized user
-    const sessionUser = authenticateSession(req);
-    const primaryName = validatedPassengers[0].passenger_name;
-    const userId = sessionUser ? sessionUser.user_id : getOrCreateUser(primaryName, cleanEmail, cleanPhone);
-
-    // Generate unique PNR and cryptographic QR verification token
-    const pnr = 'PNR-' + crypto.randomBytes(4).toString('hex').toUpperCase();
-    const qrToken = 'BG-TKT-' + crypto.randomUUID();
-    const seatsListStr = seatNumbersList.join(', ');
-
-    // Insert master booking row
-    const insertBooking = db.prepare(`
-      INSERT INTO bookings (pnr, user_id, schedule_id, travel_date, seat_number, total_seats, seats_list, fare_paid, qr_token, booking_status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')
-    `);
-
-    const bookingResult = insertBooking.run(
-      pnr,
-      userId,
-      cleanScheduleId,
-      cleanTravelDate,
-      seatNumbersList[0],
-      validatedPassengers.length,
-      seatsListStr,
-      calculatedTotalFare,
-      qrToken
-    );
-
-    const bookingId = Number(bookingResult.lastInsertRowid);
-
-    // Insert all passengers into booking_passengers table
-    const insertPassenger = db.prepare(`
-      INSERT INTO booking_passengers (booking_id, schedule_id, travel_date, seat_number, passenger_name, age, gender, fare, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')
-    `);
-
-    const passengerResponses = [];
-    for (const p of validatedPassengers) {
-      insertPassenger.run(
-        bookingId,
+      const bookingResult = await tx.run(`
+        INSERT INTO bookings (pnr, user_id, schedule_id, travel_date, seat_number, total_seats, seats_list, fare_paid, qr_token, booking_status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')
+        RETURNING booking_id
+      `, [
+        pnr,
+        userId,
         cleanScheduleId,
         cleanTravelDate,
-        p.seat_number,
-        p.passenger_name,
-        p.age,
-        p.gender,
-        schedule.base_fare
-      );
-      passengerResponses.push({
-        seat_number: p.seat_number,
-        passenger_name: p.passenger_name,
-        age: p.age,
-        gender: p.gender,
-        fare: schedule.base_fare
-      });
-    }
+        seatNumbersList[0],
+        validatedPassengers.length,
+        seatsListStr,
+        calculatedTotalFare,
+        qrToken
+      ]);
 
-    db.exec('COMMIT;');
-    transactionActive = false;
+      const bookingId = Number(bookingResult.lastInsertRowid);
 
-    res.json({
-      success: true,
-      message: `${validatedPassengers.length} seat(s) successfully booked!`,
-      booking: {
-        booking_id: bookingId,
-        pnr,
-        total_seats: validatedPassengers.length,
-        seat_number: seatNumbersList[0],
-        seats: seatNumbersList,
-        seats_list: seatsListStr,
-        passenger_name: primaryName,
-        passengers: passengerResponses,
-        email: cleanEmail,
-        phone: cleanPhone,
-        travel_date: cleanTravelDate,
-        fare_paid: calculatedTotalFare,
-        unit_fare: schedule.base_fare,
-        departure_time: schedule.departure_time,
-        arrival_time: schedule.arrival_time,
-        source_city: schedule.source_city,
-        destination_city: schedule.destination_city,
-        bus_number: schedule.bus_number,
-        operator_name: schedule.operator_name,
-        qr_token: qrToken,
-        status: 'CONFIRMED'
+      const passengerResponses = [];
+      for (const p of validatedPassengers) {
+        await tx.run(`
+          INSERT INTO booking_passengers (booking_id, schedule_id, travel_date, seat_number, passenger_name, age, gender, fare, status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'CONFIRMED')
+        `, [
+          bookingId,
+          cleanScheduleId,
+          cleanTravelDate,
+          p.seat_number,
+          p.passenger_name,
+          p.age,
+          p.gender,
+          schedule.base_fare
+        ]);
+        passengerResponses.push({
+          seat_number: p.seat_number,
+          passenger_name: p.passenger_name,
+          age: p.age,
+          gender: p.gender,
+          fare: schedule.base_fare
+        });
       }
+
+      return {
+        success: true,
+        message: `${validatedPassengers.length} seat(s) successfully booked!`,
+        booking: {
+          booking_id: bookingId,
+          pnr,
+          total_seats: validatedPassengers.length,
+          seat_number: seatNumbersList[0],
+          seats: seatNumbersList,
+          seats_list: seatsListStr,
+          passenger_name: primaryName,
+          passengers: passengerResponses,
+          email: cleanEmail,
+          phone: cleanPhone,
+          travel_date: cleanTravelDate,
+          fare_paid: calculatedTotalFare,
+          unit_fare: schedule.base_fare,
+          departure_time: schedule.departure_time,
+          arrival_time: schedule.arrival_time,
+          source_city: schedule.source_city,
+          destination_city: schedule.destination_city,
+          bus_number: schedule.bus_number,
+          operator_name: schedule.operator_name,
+          qr_token: qrToken,
+          status: 'CONFIRMED'
+        }
+      };
     });
+
+    res.json(bookingResultPayload);
   } catch (err) {
-    if (transactionActive) {
-      try { db.exec('ROLLBACK;'); } catch (_) {}
+    if (err instanceof BookingHttpError) {
+      return res.status(err.status).json(err.payload);
     }
-    // Handle database constraint collision under concurrent simultaneous requests
-    if (err.message && err.message.includes('UNIQUE constraint failed')) {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({
         success: false,
         error: `One or more selected seats were reserved by another simultaneous booking. Please select different seats.`
@@ -900,7 +904,7 @@ app.post('/api/bookings', (req, res) => {
  * GET /api/bookings/search
  * Search bookings by PNR, registered email, or mobile phone
  */
-app.get('/api/bookings/search', (req, res) => {
+app.get('/api/bookings/search', async (req, res) => {
   try {
     const q = sanitizeInput(req.query.q || '');
     if (!q) {
@@ -945,17 +949,15 @@ app.get('/api/bookings/search', (req, res) => {
       ORDER BY b.booking_id DESC
     `;
 
-    const rows = db.prepare(query).all(cleanPnr, cleanEmail, cleanPhone);
+    const rows = await db.all(query, [cleanPnr, cleanEmail, cleanPhone]);
 
-    const getPassengersStmt = db.prepare(`
-      SELECT passenger_id, seat_number, passenger_name, age, gender, fare, status
-      FROM booking_passengers
-      WHERE booking_id = ?
-      ORDER BY seat_number ASC
-    `);
-
-    const enhancedRows = rows.map(b => {
-      const ps = getPassengersStmt.all(b.booking_id);
+    const enhancedRows = await Promise.all(rows.map(async (b) => {
+      const ps = await db.all(`
+        SELECT passenger_id, seat_number, passenger_name, age, gender, fare, status
+        FROM booking_passengers
+        WHERE booking_id = ?
+        ORDER BY seat_number ASC
+      `, [b.booking_id]);
       return {
         ...b,
         seats_list: b.seats_list || (ps.length > 0 ? ps.map(p => p.seat_number).join(', ') : String(b.seat_number)),
@@ -969,7 +971,7 @@ app.get('/api/bookings/search', (req, res) => {
           status: b.booking_status
         }]
       };
-    });
+    }));
 
     res.json({
       success: true,
@@ -985,7 +987,7 @@ app.get('/api/bookings/search', (req, res) => {
  * GET /api/bookings/:pnr
  * Retrieve verified booking details with complete passenger roster
  */
-app.get('/api/bookings/:pnr', (req, res) => {
+app.get('/api/bookings/:pnr', async (req, res) => {
   try {
     const pnr = sanitizeInput(req.params.pnr).toUpperCase();
     const query = `
@@ -1023,18 +1025,18 @@ app.get('/api/bookings/:pnr', (req, res) => {
       WHERE b.pnr = ?
     `;
 
-    const rows = db.prepare(query).all(pnr);
+    const rows = await db.all(query, [pnr]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Booking PNR not found.' });
     }
 
     const booking = rows[0];
-    const passengers = db.prepare(`
+    const passengers = await db.all(`
       SELECT passenger_id, seat_number, passenger_name, age, gender, fare, status
       FROM booking_passengers
       WHERE booking_id = ?
       ORDER BY seat_number ASC
-    `).all(booking.booking_id);
+    `, [booking.booking_id]);
 
     booking.passengers = passengers.length > 0 ? passengers : [{
       passenger_id: 1,
@@ -1060,10 +1062,10 @@ app.get('/api/bookings/:pnr', (req, res) => {
  * POST /api/bookings/:pnr/cancel
  * Cancel a verified booking, release all reserved seats, and log audit event
  */
-app.post('/api/bookings/:pnr/cancel', (req, res) => {
+app.post('/api/bookings/:pnr/cancel', async (req, res) => {
   try {
     const pnr = sanitizeInput(req.params.pnr).toUpperCase();
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT b.*, u.email, u.phone, u.name, s.departure_time, src.city as src, dst.city as dst
       FROM bookings b
       JOIN users u ON b.user_id = u.user_id
@@ -1072,7 +1074,7 @@ app.post('/api/bookings/:pnr/cancel', (req, res) => {
       JOIN stations src ON r.source_station_id = src.station_id
       JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE b.pnr = ?
-    `).all(pnr);
+    `, [pnr]);
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Booking PNR not found' });
@@ -1083,9 +1085,7 @@ app.post('/api/bookings/:pnr/cancel', (req, res) => {
       return res.status(400).json({ success: false, error: 'Ticket is already cancelled.' });
     }
 
-    // Phase 4 Access Control: Require authenticated session belonging to booking owner (or admin),
-    // OR matching verification email/phone in req.body
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     const reqEmail = req.body?.email ? normalizeEmail(req.body.email) : null;
     const reqPhone = req.body?.phone ? normalizePhone(req.body.phone) : null;
 
@@ -1094,37 +1094,38 @@ app.post('/api/bookings/:pnr/cancel', (req, res) => {
                          (reqPhone && reqPhone === booking.phone);
 
     if (!isAuthorized) {
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run(
+      `, [
         'UNAUTHORIZED_CANCELLATION_ATTEMPT',
         pnr,
-        req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1',
+        req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
         `Access denied: Unauthorized attempt to cancel booking ${pnr} without ownership verification.`
-      );
+      ]);
       return res.status(403).json({
         success: false,
         error: `Access denied: Ownership verification (passenger email/phone or authenticated session) required to cancel ticket ${pnr}.`
       });
     }
 
-    // Mark master booking and all passenger seats as CANCELLED
-    db.prepare("UPDATE bookings SET booking_status = 'CANCELLED' WHERE pnr = ?").run(pnr);
-    db.prepare("UPDATE booking_passengers SET status = 'CANCELLED' WHERE booking_id = ?").run(booking.booking_id);
+    await db.transaction(async (tx) => {
+      await tx.run("UPDATE bookings SET booking_status = 'CANCELLED' WHERE pnr = ?", [pnr]);
+      await tx.run("UPDATE booking_passengers SET status = 'CANCELLED' WHERE booking_id = ?", [booking.booking_id]);
+
+      const releasedSeats = booking.seats_list || String(booking.seat_number);
+      await tx.run(`
+        INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
+        VALUES (?, ?, 0, ?, ?)
+      `, [
+        'BOOKING_CANCELLED',
+        pnr,
+        req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
+        `Booking ${pnr} cancelled for seat(s) ${releasedSeats} on ${booking.travel_date}`
+      ]);
+    });
 
     const releasedSeats = booking.seats_list || String(booking.seat_number);
-
-    // Log the cancellation audit event
-    db.prepare(`
-      INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
-      VALUES (?, ?, 0, ?, ?)
-    `).run(
-      'BOOKING_CANCELLED',
-      pnr,
-      req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1',
-      `Booking ${pnr} cancelled for seat(s) ${releasedSeats} on ${booking.travel_date}`
-    );
 
     res.json({
       success: true,
@@ -1181,7 +1182,7 @@ app.post('/api/auth/register', async (req, res) => {
     } else {
       for (let attempt = 0; attempt < 20; attempt++) {
         const candidatePhone = '98' + Math.floor(10000000 + Math.random() * 90000000);
-        const exists = db.prepare('SELECT user_id FROM users WHERE phone = ?').get(candidatePhone);
+        const exists = await db.get('SELECT user_id FROM users WHERE phone = ?', [candidatePhone]);
         if (!exists) {
           cleanPhone = candidatePhone;
           break;
@@ -1199,7 +1200,7 @@ app.post('/api/auth/register', async (req, res) => {
     }
 
     // Check if an account already exists with password or is registered
-    const existing = db.prepare('SELECT user_id, password_hash, is_verified FROM users WHERE LOWER(email) = ? OR (phone = ? AND ? IS NOT NULL)').all(cleanEmail, cleanPhone, phone ? cleanPhone : null);
+    const existing = await db.all('SELECT user_id, password_hash, is_verified FROM users WHERE LOWER(email) = ? OR (phone = ? AND ? IS NOT NULL)', [cleanEmail, cleanPhone, phone ? cleanPhone : null]);
     if (existing.length > 0 && existing[0].password_hash) {
       return res.status(409).json({ success: false, error: 'An account with this email address already exists. Please log in or reset your password.' });
     }
@@ -1208,37 +1209,34 @@ app.post('/api/auth/register', async (req, res) => {
     const saltRounds = 10;
     const passwordHash = bcrypt.hashSync(password, saltRounds);
 
-    // Generate single-use expiring verification token (valid for 24 hours)
-    const verificationToken = crypto.randomBytes(32).toString('hex');
-    const verificationExpiresAt = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-
     let userId;
     if (existing.length > 0) {
       // Upgrade existing guest user from previous booking
       userId = existing[0].user_id;
-      db.prepare(`
+      await db.run(`
         UPDATE users 
         SET name = ?, email = ?, phone = ?, password_hash = ?, is_verified = 1,
             verification_token = NULL, verification_token_expires_at = NULL
         WHERE user_id = ?
-      `).run(cleanName, cleanEmail, cleanPhone, passwordHash, userId);
+      `, [cleanName, cleanEmail, cleanPhone, passwordHash, userId]);
     } else {
       // Create new active verified user (mandatory email verification disabled)
-      db.prepare(`
+      const inserted = await db.run(`
         INSERT INTO users (name, email, phone, password_hash, is_verified, verification_token, verification_token_expires_at)
         VALUES (?, ?, ?, ?, 1, NULL, NULL)
-      `).run(cleanName, cleanEmail, cleanPhone, passwordHash);
-      userId = db.prepare('SELECT user_id FROM users WHERE LOWER(email) = ?').all(cleanEmail)[0].user_id;
+        RETURNING user_id
+      `, [cleanName, cleanEmail, cleanPhone, passwordHash]);
+      userId = inserted.lastInsertRowid;
     }
 
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
-    db.prepare(`
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('USER_REGISTERED', cleanEmail, clientIp, `User ${userId} registered with password. Immediate login enabled.`);
+    `, ['USER_REGISTERED', cleanEmail, clientIp, `User ${userId} registered with password. Immediate login enabled.`]);
 
     // Issue cryptographic session token immediately so user can log in right away
-    const { token: sessionToken, expiresAt: sessExpires } = createSessionToken(userId, req);
+    const { token: sessionToken, expiresAt: sessExpires } = await createSessionToken(userId, req);
 
     res.json({
       success: true,
@@ -1263,18 +1261,18 @@ app.post('/api/auth/register', async (req, res) => {
  * GET /api/auth/verify-email
  * Handle verification link clicked in email (redirects to Home Page with status)
  */
-app.get('/api/auth/verify-email', (req, res) => {
+app.get('/api/auth/verify-email', async (req, res) => {
   try {
     const token = req.query.token;
     if (!token || typeof token !== 'string') {
       return res.redirect('/?auth_error=' + encodeURIComponent('Missing verification token.'));
     }
 
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT user_id, name, email, phone, role, verification_token_expires_at
       FROM users
       WHERE verification_token = ?
-    `).all(token);
+    `, [token]);
 
     if (rows.length === 0) {
       return res.redirect('/?auth_error=' + encodeURIComponent('Invalid or already used email verification link.'));
@@ -1289,20 +1287,20 @@ app.get('/api/auth/verify-email', (req, res) => {
     }
 
     // Verify user and clear token
-    db.prepare(`
+    await db.run(`
       UPDATE users 
       SET is_verified = 1, verification_token = NULL, verification_token_expires_at = NULL 
       WHERE user_id = ?
-    `).run(user.user_id);
+    `, [user.user_id]);
 
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
-    db.prepare(`
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('EMAIL_VERIFIED', user.email, clientIp, `User ${user.user_id} verified email address.`);
+    `, ['EMAIL_VERIFIED', user.email, clientIp, `User ${user.user_id} verified email address.`]);
 
     // Auto-login verified user
-    const { token: sessionToken } = createSessionToken(user.user_id, req);
+    const { token: sessionToken } = await createSessionToken(user.user_id, req);
     res.redirect(`/?auth_verified=1&session_token=${sessionToken}&name=${encodeURIComponent(user.name)}`);
   } catch (err) {
     res.redirect('/?auth_error=' + encodeURIComponent('Verification failed due to a server error.'));
@@ -1313,18 +1311,18 @@ app.get('/api/auth/verify-email', (req, res) => {
  * POST /api/auth/verify-email
  * Programmatic email verification via token (used by test suite & API clients)
  */
-app.post('/api/auth/verify-email', (req, res) => {
+app.post('/api/auth/verify-email', async (req, res) => {
   try {
     const { token } = req.body;
     if (!token || typeof token !== 'string') {
       return res.status(400).json({ success: false, error: 'Verification token is required.' });
     }
 
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT user_id, name, email, phone, role, verification_token_expires_at
       FROM users
       WHERE verification_token = ?
-    `).all(token);
+    `, [token]);
 
     if (rows.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid or already used email verification link.' });
@@ -1339,19 +1337,19 @@ app.post('/api/auth/verify-email', (req, res) => {
     }
 
     // Mark as verified
-    db.prepare(`
+    await db.run(`
       UPDATE users 
       SET is_verified = 1, verification_token = NULL, verification_token_expires_at = NULL 
       WHERE user_id = ?
-    `).run(user.user_id);
+    `, [user.user_id]);
 
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
-    db.prepare(`
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('EMAIL_VERIFIED', user.email, clientIp, `User ${user.user_id} verified email address via API.`);
+    `, ['EMAIL_VERIFIED', user.email, clientIp, `User ${user.user_id} verified email address via API.`]);
 
-    const { token: sessionToken, expiresAt: sessExpires } = createSessionToken(user.user_id, req);
+    const { token: sessionToken, expiresAt: sessExpires } = await createSessionToken(user.user_id, req);
 
     res.json({
       success: true,
@@ -1387,7 +1385,7 @@ app.post('/api/auth/resend-verification', (req, res) => {
  * POST /api/auth/login
  * User login verifying bcrypt hash, checking verified status, and issuing cryptographic session token
  */
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   try {
     const { email, password } = req.body;
     if (!email || !password) {
@@ -1395,46 +1393,46 @@ app.post('/api/auth/login', (req, res) => {
     }
 
     const cleanEmail = normalizeEmail(email);
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
 
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT user_id, name, email, phone, password_hash, role, is_verified
       FROM users
       WHERE LOWER(email) = ?
-    `).all(cleanEmail);
+    `, [cleanEmail]);
 
     if (rows.length === 0 || !rows[0].password_hash) {
       // Constant-time dummy comparison to prevent timing attacks / user enumeration
       bcrypt.compareSync(password, '$2a$10$e8wVf56kC0b8aG9D6H9tOe3YfK8dE0pI5aB7c3D4e5F6g7H8i9J0k');
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run('LOGIN_FAILED', cleanEmail, clientIp, 'Failed login attempt: Account does not exist or has no password');
+      `, ['LOGIN_FAILED', cleanEmail, clientIp, 'Failed login attempt: Account does not exist or has no password']);
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
 
     const user = rows[0];
     const isPasswordValid = bcrypt.compareSync(password, user.password_hash);
     if (!isPasswordValid) {
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run('LOGIN_FAILED', cleanEmail, clientIp, `Failed password verification for user ${user.user_id}`);
+      `, ['LOGIN_FAILED', cleanEmail, clientIp, `Failed password verification for user ${user.user_id}`]);
       return res.status(401).json({ success: false, error: 'Invalid email or password.' });
     }
 
     // Mandatory email verification disabled: ensure active status on valid credentials
     if (user.is_verified === 0) {
-      db.prepare('UPDATE users SET is_verified = 1 WHERE user_id = ?').run(user.user_id);
+      await db.run('UPDATE users SET is_verified = 1 WHERE user_id = ?', [user.user_id]);
       user.is_verified = 1;
     }
 
-    const { token, expiresAt } = createSessionToken(user.user_id, req);
+    const { token, expiresAt } = await createSessionToken(user.user_id, req);
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('LOGIN_SUCCESS', cleanEmail, clientIp, `User ${user.user_id} logged in successfully`);
+    `, ['LOGIN_SUCCESS', cleanEmail, clientIp, `User ${user.user_id} logged in successfully`]);
 
     res.json({
       success: true,
@@ -1467,9 +1465,9 @@ app.post('/api/auth/forgot-password', async (req, res) => {
     }
 
     const cleanEmail = normalizeEmail(email);
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
 
-    const rows = db.prepare('SELECT user_id, name, email, password_hash, is_verified FROM users WHERE LOWER(email) = ?').all(cleanEmail);
+    const rows = await db.all('SELECT user_id, name, email, password_hash, is_verified FROM users WHERE LOWER(email) = ?', [cleanEmail]);
 
     let emailResult = { success: false };
     let directResetUrl = null;
@@ -1479,11 +1477,11 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       const resetToken = crypto.randomBytes(32).toString('hex');
       const resetExpiresAt = new Date(Date.now() + 3600 * 1000).toISOString();
 
-      db.prepare(`
+      await db.run(`
         UPDATE users
         SET reset_token = ?, reset_token_expires_at = ?
         WHERE user_id = ?
-      `).run(resetToken, resetExpiresAt, user.user_id);
+      `, [resetToken, resetExpiresAt, user.user_id]);
 
       emailResult = await sendPasswordResetEmail(user.email, user.name, resetToken);
       if (!emailResult.success && !isProduction && process.env.VERCEL !== '1') {
@@ -1493,17 +1491,17 @@ app.post('/api/auth/forgot-password', async (req, res) => {
         directResetUrl = `${process.env.APP_BASE_URL || `${protocol}://${host}`}/?reset_token=${encodeURIComponent(resetToken)}`;
       }
 
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run('PASSWORD_RESET_REQUESTED', cleanEmail, clientIp, `Reset token generated for user ${user.user_id}. Sent: ${emailResult.success}`);
+      `, ['PASSWORD_RESET_REQUESTED', cleanEmail, clientIp, `Reset token generated for user ${user.user_id}. Sent: ${emailResult.success}`]);
     } else {
       // Dummy delay to align execution time and thwart timing enumeration
       await new Promise(r => setTimeout(r, 120));
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run('PASSWORD_RESET_UNREGISTERED', cleanEmail, clientIp, 'Password reset requested for unregistered or unpassworded email');
+      `, ['PASSWORD_RESET_UNREGISTERED', cleanEmail, clientIp, 'Password reset requested for unregistered or unpassworded email']);
     }
 
     // Always return safe generic message: never reveal whether email is registered
@@ -1531,7 +1529,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
  * Set and confirm new password using single-use reset token;
  * invalidates reset token and revokes all existing sessions.
  */
-app.post('/api/auth/reset-password', (req, res) => {
+app.post('/api/auth/reset-password', async (req, res) => {
   try {
     const { token, password, confirm_password } = req.body;
     if (!token || typeof token !== 'string') {
@@ -1546,11 +1544,11 @@ app.post('/api/auth/reset-password', (req, res) => {
       return res.status(400).json({ success: false, error: 'Passwords do not match. Please verify your new password entry.' });
     }
 
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT user_id, name, email, reset_token_expires_at
       FROM users
       WHERE reset_token = ?
-    `).all(token);
+    `, [token]);
 
     if (rows.length === 0) {
       return res.status(400).json({ success: false, error: 'Invalid or already used password reset link. Please request a new one.' });
@@ -1567,21 +1565,21 @@ app.post('/api/auth/reset-password', (req, res) => {
     // Hash new password with bcrypt
     const passwordHash = bcrypt.hashSync(password, 10);
 
-    // Invalidate reset token and mark verified if was unverified
-    db.prepare(`
-      UPDATE users
-      SET password_hash = ?, reset_token = NULL, reset_token_expires_at = NULL, is_verified = 1
-      WHERE user_id = ?
-    `).run(passwordHash, user.user_id);
+    await db.transaction(async (tx) => {
+      await tx.run(`
+        UPDATE users
+        SET password_hash = ?, reset_token = NULL, reset_token_expires_at = NULL, is_verified = 1
+        WHERE user_id = ?
+      `, [passwordHash, user.user_id]);
 
-    // Revoke all existing active sessions for this user
-    db.prepare('DELETE FROM user_sessions WHERE user_id = ?').run(user.user_id);
+      await tx.run('DELETE FROM user_sessions WHERE user_id = ?', [user.user_id]);
 
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
-    db.prepare(`
-      INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
-      VALUES (?, ?, 0, ?, ?)
-    `).run('PASSWORD_RESET_SUCCESS', user.email, clientIp, `User ${user.user_id} successfully changed password. Sessions invalidated.`);
+      const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
+      await tx.run(`
+        INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
+        VALUES (?, ?, 0, ?, ?)
+      `, ['PASSWORD_RESET_SUCCESS', user.email, clientIp, `User ${user.user_id} successfully changed password. Sessions invalidated.`]);
+    });
 
     res.json({
       success: true,
@@ -1596,12 +1594,12 @@ app.post('/api/auth/reset-password', (req, res) => {
  * POST /api/auth/logout
  * Terminate authenticated cloud session
  */
-app.post('/api/auth/logout', (req, res) => {
+app.post('/api/auth/logout', async (req, res) => {
   try {
     const authHeader = req.headers.authorization;
     const token = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7) : (req.body?.token);
     if (token) {
-      db.prepare('DELETE FROM user_sessions WHERE session_token = ?').run(token);
+      await db.run('DELETE FROM user_sessions WHERE session_token = ?', [token]);
     }
     res.json({ success: true, message: 'Session logged out successfully.' });
   } catch (err) {
@@ -1613,15 +1611,15 @@ app.post('/api/auth/logout', (req, res) => {
  * GET /api/auth/me
  * Retrieve authenticated passenger profile via session token
  */
-app.get('/api/auth/me', (req, res) => {
+app.get('/api/auth/me', async (req, res) => {
   try {
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Valid session token required.' });
     }
 
-    const totalBookings = db.prepare("SELECT COUNT(*) as count FROM bookings WHERE user_id = ? AND booking_status = 'CONFIRMED'").all(sessionUser.user_id)[0].count;
-    const activePasses = db.prepare("SELECT COUNT(*) as count FROM bus_passes WHERE user_id = ? AND status = 'ACTIVE'").all(sessionUser.user_id)[0].count;
+    const totalBookingsRow = await db.get("SELECT COUNT(*) as count FROM bookings WHERE user_id = ? AND booking_status = 'CONFIRMED'", [sessionUser.user_id]);
+    const activePassesRow = await db.get("SELECT COUNT(*) as count FROM bus_passes WHERE user_id = ? AND status = 'ACTIVE'", [sessionUser.user_id]);
 
     res.json({
       success: true,
@@ -1632,8 +1630,8 @@ app.get('/api/auth/me', (req, res) => {
         phone: sessionUser.phone,
         role: sessionUser.role,
         user_type: sessionUser.user_type,
-        active_bookings_count: totalBookings,
-        active_passes_count: activePasses
+        active_bookings_count: totalBookingsRow.count,
+        active_passes_count: activePassesRow.count
       }
     });
   } catch (err) {
@@ -1650,16 +1648,28 @@ app.get('/api/auth/me', (req, res) => {
 // Set ENABLE_GOOGLE_AUTH=true in .env to reactivate Google OAuth.
 const GOOGLE_AUTH_ENABLED = process.env.ENABLE_GOOGLE_AUTH === 'true';
 
-// In-memory CSRF state map with automatic expiration
-const oauthStateStore = new Map();
-setInterval(() => {
-  const now = Date.now();
-  for (const [state, timestamp] of oauthStateStore.entries()) {
-    if (now - timestamp > 15 * 60 * 1000) {
-      oauthStateStore.delete(state);
-    }
-  }
-}, 5 * 60 * 1000);
+/**
+ * Stateless HMAC-signed CSRF state for OAuth2 (safe across serverless instances)
+ */
+function createOAuthState() {
+  const nonce = crypto.randomBytes(16).toString('hex');
+  const expMs = Date.now() + 15 * 60 * 1000;
+  const payload = `${nonce}.${expMs}`;
+  const sig = crypto.createHmac('sha256', HMAC_SECRET).update(payload).digest('hex');
+  return `${payload}.${sig}`;
+}
+
+function verifyOAuthState(state) {
+  if (!state || typeof state !== 'string') return false;
+  const parts = state.split('.');
+  if (parts.length !== 3) return false;
+  const [nonce, expStr, sig] = parts;
+  const expMs = Number(expStr);
+  if (!nonce || !Number.isFinite(expMs) || Date.now() > expMs) return false;
+  const expectedSig = crypto.createHmac('sha256', HMAC_SECRET).update(`${nonce}.${expStr}`).digest('hex');
+  if (sig.length !== expectedSig.length) return false;
+  return crypto.timingSafeEqual(Buffer.from(sig, 'hex'), Buffer.from(expectedSig, 'hex'));
+}
 
 /**
  * Determine Google OAuth Redirect URI for current request environment
@@ -1676,7 +1686,7 @@ function getGoogleRedirectUri(req) {
 /**
  * Resolve or link Google account to existing user without creating duplicates
  */
-function resolveOrLinkGoogleUser(payload, clientIp) {
+async function resolveOrLinkGoogleUser(payload, clientIp) {
   const googleId = payload.sub;
   const email = normalizeEmail(payload.email);
   const name = sanitizeInput(payload.name || payload.given_name || 'Passenger');
@@ -1687,48 +1697,48 @@ function resolveOrLinkGoogleUser(payload, clientIp) {
   }
 
   // 1. Check if user already exists with this Google sub ID
-  let user = db.prepare(`
+  let user = await db.get(`
     SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url, google_id
     FROM users
     WHERE google_id = ?
-  `).get(googleId);
+  `, [googleId]);
 
   if (user) {
-    db.prepare(`
+    await db.run(`
       UPDATE users
       SET is_verified = 1, avatar_url = COALESCE(?, avatar_url)
       WHERE user_id = ?
-    `).run(picture, user.user_id);
-    return db.prepare('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?').get(user.user_id);
+    `, [picture, user.user_id]);
+    return db.get('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?', [user.user_id]);
   }
 
   // 2. Check if user exists by email (Safe Account Linking without duplicates)
-  const existingByEmail = db.prepare(`
+  const existingByEmail = await db.get(`
     SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url, google_id
     FROM users
     WHERE LOWER(email) = ?
-  `).get(email);
+  `, [email]);
 
   if (existingByEmail) {
-    db.prepare(`
+    await db.run(`
       UPDATE users
       SET google_id = ?, avatar_url = COALESCE(?, avatar_url), is_verified = 1
       WHERE user_id = ?
-    `).run(googleId, picture, existingByEmail.user_id);
+    `, [googleId, picture, existingByEmail.user_id]);
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('GOOGLE_ACCOUNT_LINKED', email, clientIp, `Linked Google ID ${googleId} to existing user account ${existingByEmail.user_id}`);
+    `, ['GOOGLE_ACCOUNT_LINKED', email, clientIp, `Linked Google ID ${googleId} to existing user account ${existingByEmail.user_id}`]);
 
-    return db.prepare('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?').get(existingByEmail.user_id);
+    return db.get('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?', [existingByEmail.user_id]);
   }
 
   // 3. New passenger registration: generate unique placeholder phone to satisfy UNIQUE NOT NULL constraint
   let uniquePhone = null;
   for (let attempt = 0; attempt < 20; attempt++) {
     const candidatePhone = '99' + Math.floor(10000000 + Math.random() * 90000000);
-    const exists = db.prepare('SELECT user_id FROM users WHERE phone = ?').get(candidatePhone);
+    const exists = await db.get('SELECT user_id FROM users WHERE phone = ?', [candidatePhone]);
     if (!exists) {
       uniquePhone = candidatePhone;
       break;
@@ -1738,18 +1748,19 @@ function resolveOrLinkGoogleUser(payload, clientIp) {
     uniquePhone = '99' + Date.now().toString().slice(-8);
   }
 
-  const insertResult = db.prepare(`
+  const insertResult = await db.run(`
     INSERT INTO users (name, email, phone, password_hash, role, user_type, is_verified, google_id, avatar_url)
     VALUES (?, ?, ?, NULL, 'passenger', 'regular', 1, ?, ?)
-  `).run(name, email, uniquePhone, googleId, picture);
+    RETURNING user_id
+  `, [name, email, uniquePhone, googleId, picture]);
 
   const newUserId = insertResult.lastInsertRowid;
-  db.prepare(`
+  await db.run(`
     INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
     VALUES (?, ?, 0, ?, ?)
-  `).run('GOOGLE_REGISTER_SUCCESS', email, clientIp, `New passenger registered via Google OAuth (User ID ${newUserId})`);
+  `, ['GOOGLE_REGISTER_SUCCESS', email, clientIp, `New passenger registered via Google OAuth (User ID ${newUserId})`]);
 
-  return db.prepare('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?').get(newUserId);
+  return db.get('SELECT user_id, name, email, phone, role, user_type, is_verified, avatar_url FROM users WHERE user_id = ?', [newUserId]);
 }
 
 /**
@@ -1791,8 +1802,7 @@ app.get('/api/auth/google', (req, res) => {
   try {
     const redirectUri = getGoogleRedirectUri(req);
     const client = new OAuth2Client(clientId, clientSecret, redirectUri);
-    const state = crypto.randomBytes(24).toString('hex');
-    oauthStateStore.set(state, Date.now());
+    const state = createOAuthState();
 
     const authUrl = client.generateAuthUrl({
       access_type: 'online',
@@ -1820,7 +1830,7 @@ app.get('/api/auth/google/callback', async (req, res) => {
   if (!GOOGLE_AUTH_ENABLED) {
     return res.redirect('/?auth_error=' + encodeURIComponent('Google Sign-In is temporarily disabled. Please log in or sign up using your email and password.'));
   }
-  const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
   const { code, state, error } = req.query;
 
   if (error) {
@@ -1831,10 +1841,9 @@ app.get('/api/auth/google/callback', async (req, res) => {
     return res.redirect('/?auth_error=' + encodeURIComponent('Missing authentication code or state parameter.'));
   }
 
-  if (!oauthStateStore.has(state)) {
+  if (!verifyOAuthState(state)) {
     return res.redirect('/?auth_error=' + encodeURIComponent('Invalid or expired authentication session state. Please try again.'));
   }
-  oauthStateStore.delete(state);
 
   const clientId = process.env.GOOGLE_CLIENT_ID;
   const clientSecret = process.env.GOOGLE_CLIENT_SECRET;
@@ -1862,13 +1871,13 @@ app.get('/api/auth/google/callback', async (req, res) => {
       throw new Error('Invalid or incomplete Google profile identity.');
     }
 
-    const user = resolveOrLinkGoogleUser(payload, clientIp);
-    const { token: sessionToken } = createSessionToken(user.user_id, req);
+    const user = await resolveOrLinkGoogleUser(payload, clientIp);
+    const { token: sessionToken } = await createSessionToken(user.user_id, req);
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('GOOGLE_LOGIN_SUCCESS', user.email, clientIp, `User ${user.user_id} logged in via Google OAuth2 callback`);
+    `, ['GOOGLE_LOGIN_SUCCESS', user.email, clientIp, `User ${user.user_id} logged in via Google OAuth2 callback`]);
 
     res.redirect(`/?google_auth=success&session_token=${sessionToken}&name=${encodeURIComponent(user.name)}`);
   } catch (err) {
@@ -1889,7 +1898,7 @@ app.post('/api/auth/google', async (req, res) => {
       error: 'Google Sign-In is temporarily disabled. Please use your Email and Password to continue.'
     });
   }
-  const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+  const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
   const { credential, id_token } = req.body;
   const tokenToVerify = credential || id_token;
 
@@ -1917,13 +1926,13 @@ app.post('/api/auth/google', async (req, res) => {
       return res.status(400).json({ success: false, error: 'Incomplete Google identity token.' });
     }
 
-    const user = resolveOrLinkGoogleUser(payload, clientIp);
-    const { token: sessionToken, expiresAt } = createSessionToken(user.user_id, req);
+    const user = await resolveOrLinkGoogleUser(payload, clientIp);
+    const { token: sessionToken, expiresAt } = await createSessionToken(user.user_id, req);
 
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run('GOOGLE_LOGIN_SUCCESS', user.email, clientIp, `User ${user.user_id} authenticated via Google ID token`);
+    `, ['GOOGLE_LOGIN_SUCCESS', user.email, clientIp, `User ${user.user_id} authenticated via Google ID token`]);
 
     res.json({
       success: true,
@@ -1956,14 +1965,14 @@ app.post('/api/auth/google', async (req, res) => {
  * GET /api/user/my-bookings
  * Private API: retrieve all bookings for the currently authenticated user
  */
-app.get('/api/user/my-bookings', (req, res) => {
+app.get('/api/user/my-bookings', async (req, res) => {
   try {
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Please log in to view your bookings.' });
     }
 
-    const bookings = db.prepare(`
+    const bookings = await db.all(`
       SELECT 
         b.pnr,
         b.travel_date,
@@ -1986,7 +1995,7 @@ app.get('/api/user/my-bookings', (req, res) => {
       JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE b.user_id = ?
       ORDER BY b.booking_id DESC
-    `).all(sessionUser.user_id);
+    `, [sessionUser.user_id]);
 
     res.json({
       success: true,
@@ -2007,14 +2016,14 @@ app.get('/api/user/my-bookings', (req, res) => {
  * GET /api/user/my-passes
  * Private API: retrieve all passes for the currently authenticated user
  */
-app.get('/api/user/my-passes', (req, res) => {
+app.get('/api/user/my-passes', async (req, res) => {
   try {
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     if (!sessionUser) {
       return res.status(401).json({ success: false, error: 'Unauthorized: Please log in to view your bus passes.' });
     }
 
-    const passes = db.prepare(`
+    const passes = await db.all(`
       SELECT 
         p.pass_id,
         p.pass_number,
@@ -2035,7 +2044,7 @@ app.get('/api/user/my-passes', (req, res) => {
       LEFT JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE p.user_id = ?
       ORDER BY p.pass_id DESC
-    `).all(sessionUser.user_id);
+    `, [sessionUser.user_id]);
 
     const today = new Date().toISOString().split('T')[0];
     const evaluatedPasses = passes.map(p => ({
@@ -2064,29 +2073,29 @@ app.get('/api/user/my-passes', (req, res) => {
  * GET /api/users/:identifier
  * Retrieve user account profile by email or phone
  */
-app.get('/api/users/:identifier', (req, res) => {
+app.get('/api/users/:identifier', async (req, res) => {
   try {
     const id = sanitizeInput(req.params.identifier).toLowerCase();
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT user_id, name, email, phone, user_type, created_at
       FROM users
       WHERE LOWER(email) = ? OR phone = ?
-    `).all(id, id);
+    `, [id, id]);
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'User account not found' });
     }
 
     const user = rows[0];
-    const totalBookings = db.prepare("SELECT COUNT(*) as count FROM bookings WHERE user_id = ? AND booking_status = 'CONFIRMED'").all(user.user_id)[0].count;
-    const activePasses = db.prepare("SELECT COUNT(*) as count FROM bus_passes WHERE user_id = ? AND status = 'ACTIVE'").all(user.user_id)[0].count;
+    const totalBookingsRow = await db.get("SELECT COUNT(*) as count FROM bookings WHERE user_id = ? AND booking_status = 'CONFIRMED'", [user.user_id]);
+    const activePassesRow = await db.get("SELECT COUNT(*) as count FROM bus_passes WHERE user_id = ? AND status = 'ACTIVE'", [user.user_id]);
 
     res.json({
       success: true,
       user: {
         ...user,
-        active_bookings_count: totalBookings,
-        active_passes_count: activePasses
+        active_bookings_count: totalBookingsRow.count,
+        active_passes_count: activePassesRow.count
       }
     });
   } catch (err) {
@@ -2098,13 +2107,13 @@ app.get('/api/users/:identifier', (req, res) => {
  * GET /api/users/:identifier/bookings
  * Retrieve real bookings for passenger account with access-control enforcement
  */
-app.get('/api/users/:identifier/bookings', (req, res) => {
+app.get('/api/users/:identifier/bookings', async (req, res) => {
   try {
     const id = sanitizeInput(req.params.identifier).toLowerCase();
-    const userRow = db.prepare(`
+    const userRow = await db.all(`
       SELECT user_id, name, email FROM users
       WHERE LOWER(email) = ? OR phone = ?
-    `).all(id, id);
+    `, [id, id]);
 
     if (userRow.length === 0) {
       return res.status(404).json({ success: false, error: 'User account not found' });
@@ -2113,12 +2122,12 @@ app.get('/api/users/:identifier/bookings', (req, res) => {
     const userId = userRow[0].user_id;
 
     // Access control: If a session token is provided, enforce that caller is accessing their own data or is admin
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     if (sessionUser && sessionUser.user_id !== userId && sessionUser.role !== 'admin') {
       return res.status(403).json({ success: false, error: 'Access denied: You can only view your own booking history.' });
     }
 
-    const bookings = db.prepare(`
+    const bookings = await db.all(`
       SELECT 
         b.pnr,
         b.travel_date,
@@ -2141,7 +2150,7 @@ app.get('/api/users/:identifier/bookings', (req, res) => {
       JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE b.user_id = ?
       ORDER BY b.booking_id DESC
-    `).all(userId);
+    `, [userId]);
 
     res.json({
       success: true,
@@ -2158,13 +2167,13 @@ app.get('/api/users/:identifier/bookings', (req, res) => {
  * GET /api/users/:identifier/passes
  * Retrieve cloud bus passes with access-control enforcement and masked ID proof
  */
-app.get('/api/users/:identifier/passes', (req, res) => {
+app.get('/api/users/:identifier/passes', async (req, res) => {
   try {
     const id = sanitizeInput(req.params.identifier).toLowerCase();
-    const userRow = db.prepare(`
+    const userRow = await db.all(`
       SELECT user_id, name, email FROM users
       WHERE LOWER(email) = ? OR phone = ?
-    `).all(id, id);
+    `, [id, id]);
 
     if (userRow.length === 0) {
       return res.status(404).json({ success: false, error: 'User account not found' });
@@ -2173,12 +2182,12 @@ app.get('/api/users/:identifier/passes', (req, res) => {
     const userId = userRow[0].user_id;
 
     // Access control: If session token provided, enforce caller is accessing their own passes or is admin
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     if (sessionUser && sessionUser.user_id !== userId && sessionUser.role !== 'admin') {
       return res.status(403).json({ success: false, error: 'Access denied: You can only view your own bus passes.' });
     }
 
-    const passes = db.prepare(`
+    const passes = await db.all(`
       SELECT 
         p.pass_id,
         p.pass_number,
@@ -2199,7 +2208,7 @@ app.get('/api/users/:identifier/passes', (req, res) => {
       LEFT JOIN stations dst ON r.destination_station_id = dst.station_id
       WHERE p.user_id = ?
       ORDER BY p.pass_id DESC
-    `).all(userId);
+    `, [userId]);
 
     const today = new Date().toISOString().split('T')[0];
     const evaluatedPasses = passes.map(p => ({
@@ -2275,8 +2284,15 @@ app.get('/api/passes/types', (req, res) => {
  * POST /api/passes/apply
  * Apply & generate cloud digital pass with QR verification, cryptographic hash, and session linking
  */
-app.post('/api/passes/apply', (req, res) => {
-  let transactionActive = false;
+app.post('/api/passes/apply', async (req, res) => {
+  class PassHttpError extends Error {
+    constructor(status, payload) {
+      super(payload.error || 'Pass error');
+      this.status = status;
+      this.payload = payload;
+    }
+  }
+
   try {
     const { name, email, phone, pass_type, route_id, id_proof_ref, valid_from } = req.body;
 
@@ -2306,7 +2322,6 @@ app.post('/api/passes/apply', (req, res) => {
       return res.status(400).json({ success: false, error: 'Please enter a valid ID proof reference number (minimum 4 characters).' });
     }
 
-    // Determine validity days & fare from authorized plans catalogue
     const validPlans = {
       'STUDENT_MONTHLY': { days: 30, fare: 650, title: 'Student Commuter Pass' },
       'COMMUTER_MONTHLY': { days: 30, fare: 1200, title: 'Daily Commuter Pass' },
@@ -2342,74 +2357,59 @@ app.post('/api/passes/apply', (req, res) => {
     const validFromStr = startDateStr;
     const validUntilStr = endDate.toISOString().split('T')[0];
 
-    // Phase 3 & 6: Transaction Lock for Pass Deduplication
-    db.exec('BEGIN IMMEDIATE;');
-    transactionActive = true;
+    const sessionUser = await authenticateSession(req);
 
-    // Link to authenticated user if session active, otherwise resolve/create normalized user
-    const sessionUser = authenticateSession(req);
-    let userId = null;
-    if (sessionUser) {
-      userId = sessionUser.user_id;
-    } else {
-      userId = getOrCreateUser(cleanName, cleanEmail, cleanPhone);
-    }
+    const passResult = await db.transaction(async (tx) => {
+      const userId = sessionUser
+        ? sessionUser.user_id
+        : await getOrCreateUser(cleanName, cleanEmail, cleanPhone, tx);
 
-    // Phase 3 & 6 Data Redundancy Guard: Reject duplicate active pass issuance
-    const existingActivePass = db.prepare(`
-      SELECT pass_id, pass_number, valid_from, valid_until, pass_type
-      FROM bus_passes
-      WHERE user_id = ?
-        AND pass_type = ?
-        AND IFNULL(route_id, 0) = IFNULL(?, 0)
-        AND status = 'ACTIVE'
-        AND valid_until >= date('now')
-    `).all(userId, cleanPassType, cleanRouteId);
+      const existingActivePass = await tx.all(`
+        SELECT pass_id, pass_number, valid_from, valid_until, pass_type
+        FROM bus_passes
+        WHERE user_id = ?
+          AND pass_type = ?
+          AND COALESCE(route_id, 0) = COALESCE(?, 0)
+          AND status = 'ACTIVE'
+          AND valid_until >= ?
+      `, [userId, cleanPassType, cleanRouteId, todayStr]);
 
-    if (existingActivePass.length > 0) {
-      db.exec('ROLLBACK;');
-      transactionActive = false;
-      const ep = existingActivePass[0];
-      return res.status(409).json({
-        success: false,
-        error: `User already holds an active ${cleanPassType} pass (${ep.pass_number}) valid until ${ep.valid_until}. Redundant pass issuance prevented.`,
-        existing_pass: ep
-      });
-    }
+      if (existingActivePass.length > 0) {
+        const ep = existingActivePass[0];
+        throw new PassHttpError(409, {
+          success: false,
+          error: `User already holds an active ${cleanPassType} pass (${ep.pass_number}) valid until ${ep.valid_until}. Redundant pass issuance prevented.`,
+          existing_pass: ep
+        });
+      }
 
-    // Generate unique Pass Number and Cryptographic Cloud Verification Hash
-    const passNumber = 'BP-2026-' + crypto.randomBytes(4).toString('hex').toUpperCase();
-    const qrToken = 'BG-PASS-' + crypto.randomUUID();
-    const verificationHash = generatePassHash(passNumber, cleanEmail, validUntilStr, cleanPassType);
+      const passNumber = 'BP-2026-' + crypto.randomBytes(4).toString('hex').toUpperCase();
+      const qrToken = 'BG-PASS-' + crypto.randomUUID();
+      const verificationHash = generatePassHash(passNumber, cleanEmail, validUntilStr, cleanPassType);
+      const encryptedIdProof = encryptAes256Gcm(cleanIdProof);
 
-    // Phase 4 Sensitive Data Protection: Encrypt ID Proof using AES-256-GCM at rest
-    const encryptedIdProof = encryptAes256Gcm(cleanIdProof);
+      await tx.run(`
+        INSERT INTO bus_passes (
+          pass_number, user_id, pass_type, route_id, valid_from, valid_until,
+          fare_paid, id_proof_ref, status, qr_token, verification_hash
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
+      `, [
+        passNumber, userId, cleanPassType, cleanRouteId, validFromStr, validUntilStr,
+        fare, encryptedIdProof, qrToken, verificationHash
+      ]);
 
-    const insertPass = db.prepare(`
-      INSERT INTO bus_passes (
-        pass_number, user_id, pass_type, route_id, valid_from, valid_until,
-        fare_paid, id_proof_ref, status, qr_token, verification_hash
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'ACTIVE', ?, ?)
-    `);
+      return { passNumber, qrToken, verificationHash };
+    });
 
-    insertPass.run(
-      passNumber, userId, cleanPassType, cleanRouteId, validFromStr, validUntilStr,
-      fare, encryptedIdProof, qrToken, verificationHash
-    );
-
-    db.exec('COMMIT;');
-    transactionActive = false;
-
-    // Fetch route name if route-specific
     let routeDesc = 'All-Network Statewide Access';
     if (cleanRouteId) {
-      const r = db.prepare(`
+      const r = await db.all(`
         SELECT src.city as src, dst.city as dst 
         FROM routes r
         JOIN stations src ON r.source_station_id = src.station_id
         JOIN stations dst ON r.destination_station_id = dst.station_id
         WHERE r.route_id = ?
-      `).all(cleanRouteId);
+      `, [cleanRouteId]);
       if (r.length > 0) {
         routeDesc = `${r[0].src} ↔ ${r[0].dst} Express Corridor`;
       }
@@ -2419,7 +2419,7 @@ app.post('/api/passes/apply', (req, res) => {
       success: true,
       message: 'Cloud Bus Pass successfully activated with AES-256 data protection!',
       pass: {
-        pass_number: passNumber,
+        pass_number: passResult.passNumber,
         pass_type: cleanPassType,
         applicant_name: cleanName,
         email: cleanEmail,
@@ -2430,15 +2430,15 @@ app.post('/api/passes/apply', (req, res) => {
         valid_until: validUntilStr,
         fare_paid: fare,
         status: 'ACTIVE',
-        qr_token: qrToken,
-        verification_hash: verificationHash
+        qr_token: passResult.qrToken,
+        verification_hash: passResult.verificationHash
       }
     });
   } catch (err) {
-    if (transactionActive) {
-      try { db.exec('ROLLBACK;'); } catch (_) {}
+    if (err instanceof PassHttpError) {
+      return res.status(err.status).json(err.payload);
     }
-    if (err.message && err.message.includes('UNIQUE constraint failed')) {
+    if (isUniqueViolation(err)) {
       return res.status(409).json({
         success: false,
         error: 'Active bus pass already exists for this applicant. Duplicate issuance prevented.'
@@ -2452,7 +2452,7 @@ app.post('/api/passes/apply', (req, res) => {
  * GET /api/passes/search
  * Search bus passes by Pass Number, registered email, or mobile phone
  */
-app.get('/api/passes/search', (req, res) => {
+app.get('/api/passes/search', async (req, res) => {
   try {
     const q = sanitizeInput(req.query.q || '');
     if (!q) {
@@ -2489,7 +2489,7 @@ app.get('/api/passes/search', (req, res) => {
       ORDER BY p.pass_id DESC
     `;
 
-    const rows = db.prepare(query).all(cleanPassNum, cleanEmail, cleanPhone);
+    const rows = await db.all(query, [cleanPassNum, cleanEmail, cleanPhone]);
     const today = new Date().toISOString().split('T')[0];
 
     const evaluatedPasses = rows.map(pass => {
@@ -2521,7 +2521,7 @@ app.get('/api/passes/search', (req, res) => {
  * GET /api/passes/:passNumber
  * Retrieve real bus pass status (sensitive ID proof masked)
  */
-app.get('/api/passes/:passNumber', (req, res) => {
+app.get('/api/passes/:passNumber', async (req, res) => {
   try {
     const passNumber = sanitizeInput(req.params.passNumber).toUpperCase();
     const query = `
@@ -2550,7 +2550,7 @@ app.get('/api/passes/:passNumber', (req, res) => {
       WHERE p.pass_number = ?
     `;
 
-    const rows = db.prepare(query).all(passNumber);
+    const rows = await db.all(query, [passNumber]);
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Bus Pass not found.' });
     }
@@ -2563,7 +2563,7 @@ app.get('/api/passes/:passNumber', (req, res) => {
       success: true,
       pass: {
         ...pass,
-        id_proof_ref: maskIdProof(pass.id_proof_ref), // Masked sensitive ID proof
+        id_proof_ref: maskIdProof(pass.id_proof_ref),
         is_expired: isExpired,
         current_status: isExpired ? 'EXPIRED' : pass.status
       }
@@ -2577,7 +2577,7 @@ app.get('/api/passes/:passNumber', (req, res) => {
  * POST /api/passes/:passNumber/renew
  * Instant Cloud Pass Renewal with strict Server-Side Validation & Access Control
  */
-app.post('/api/passes/:passNumber/renew', (req, res) => {
+app.post('/api/passes/:passNumber/renew', async (req, res) => {
   try {
     const passNumber = sanitizeInput(req.params.passNumber).toUpperCase();
     const daysToAdd = req.body.days !== undefined ? parseInt(req.body.days, 10) : 30;
@@ -2586,12 +2586,12 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
       return res.status(400).json({ success: false, error: 'Renewal duration must be between 1 and 180 days.' });
     }
 
-    const rows = db.prepare(`
+    const rows = await db.all(`
       SELECT p.*, u.email, u.phone, u.name
       FROM bus_passes p
       JOIN users u ON p.user_id = u.user_id
       WHERE p.pass_number = ?
-    `).all(passNumber);
+    `, [passNumber]);
 
     if (rows.length === 0) {
       return res.status(404).json({ success: false, error: 'Bus Pass not found.' });
@@ -2603,8 +2603,7 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
       return res.status(403).json({ success: false, error: 'Suspended passes cannot be renewed. Please contact transit support.' });
     }
 
-    // Access Control & IDOR Defense: Require matching session or cardholder email/phone verification
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     const reqEmail = req.body?.email ? normalizeEmail(req.body.email) : null;
     const reqPhone = req.body?.phone ? normalizePhone(req.body.phone) : null;
 
@@ -2613,15 +2612,15 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
                          (reqPhone && reqPhone === currentPass.phone);
 
     if (!isAuthorized) {
-      db.prepare(`
+      await db.run(`
         INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
         VALUES (?, ?, 0, ?, ?)
-      `).run(
+      `, [
         'UNAUTHORIZED_PASS_RENEWAL_ATTEMPT',
         passNumber,
-        req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1',
+        req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
         `Access denied: Unauthorized attempt to renew bus pass ${passNumber} without cardholder ownership verification.`
-      );
+      ]);
       return res.status(403).json({
         success: false,
         error: `Access denied: Ownership verification (cardholder email/phone or authenticated session) required to renew pass ${passNumber}.`
@@ -2631,13 +2630,11 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
     const todayStr = new Date().toISOString().split('T')[0];
     const isCurrentlyExpired = todayStr > currentPass.valid_until;
 
-    // If already expired, extend from today; otherwise extend existing expiry date
     const baseDate = isCurrentlyExpired ? new Date() : new Date(currentPass.valid_until);
     baseDate.setDate(baseDate.getDate() + daysToAdd);
 
     const newExpiryStr = baseDate.toISOString().split('T')[0];
 
-    // Prevent excessive future renewal accumulation (> 365 days)
     const maxFuture = new Date();
     maxFuture.setDate(maxFuture.getDate() + 365);
     if (baseDate > maxFuture) {
@@ -2647,25 +2644,23 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
       });
     }
 
-    // Recalculate cryptographic HMAC verification hash
     const newHash = generatePassHash(passNumber, currentPass.email, newExpiryStr, currentPass.pass_type);
 
-    db.prepare(`
+    await db.run(`
       UPDATE bus_passes
       SET valid_until = ?, status = 'ACTIVE', verification_hash = ?
       WHERE pass_number = ?
-    `).run(newExpiryStr, newHash, passNumber);
+    `, [newExpiryStr, newHash, passNumber]);
 
-    // Audit log
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, 0, ?, ?)
-    `).run(
+    `, [
       'PASS_RENEWED',
       passNumber,
-      req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1',
+      req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1',
       `Bus Pass ${passNumber} successfully renewed by ${currentPass.email} for ${daysToAdd} days until ${newExpiryStr}`
-    );
+    ]);
 
     res.json({
       success: true,
@@ -2685,7 +2680,7 @@ app.post('/api/passes/:passNumber/renew', (req, res) => {
  * GET /api/passes/verify/:token
  * Official conductor verification endpoint by Pass Number or QR Token
  */
-app.get('/api/passes/verify/:token', (req, res) => {
+app.get('/api/passes/verify/:token', async (req, res) => {
   try {
     const token = sanitizeInput(req.params.token).toUpperCase();
     const query = `
@@ -2714,7 +2709,7 @@ app.get('/api/passes/verify/:token', (req, res) => {
       WHERE UPPER(p.pass_number) = ? OR UPPER(p.qr_token) = ?
     `;
 
-    const rows = db.prepare(query).all(token, token);
+    const rows = await db.all(query, [token, token]);
     if (rows.length === 0) {
       return res.status(404).json({
         success: false,
@@ -2727,7 +2722,6 @@ app.get('/api/passes/verify/:token', (req, res) => {
     const today = new Date().toISOString().split('T')[0];
     const isExpired = today > pass.valid_until;
 
-    // Cryptographic signature verification check
     const expectedHash = generatePassHash(pass.pass_number, pass.email, pass.valid_until, pass.pass_type);
     const isSignatureValid = (pass.verification_hash === expectedHash);
 
@@ -2761,23 +2755,14 @@ app.get('/api/passes/verify/:token', (req, res) => {
  * GET /api/system/redundancy-metrics
  * Real architectural analysis of 3NF Normalization vs Flat redundant schema
  */
-app.get('/api/system/redundancy-metrics', (req, res) => {
+app.get('/api/system/redundancy-metrics', async (req, res) => {
   try {
-    const totalStations = db.prepare('SELECT COUNT(*) as count FROM stations').all()[0].count;
-    const totalRoutes = db.prepare('SELECT COUNT(*) as count FROM routes').all()[0].count;
-    const totalSchedules = db.prepare('SELECT COUNT(*) as count FROM schedules').all()[0].count;
-    const totalBookings = db.prepare('SELECT COUNT(*) as count FROM bookings').all()[0].count;
-    const totalUsers = db.prepare('SELECT COUNT(*) as count FROM users').all()[0].count;
+    const totalStations = (await db.get('SELECT COUNT(*) as count FROM stations')).count;
+    const totalRoutes = (await db.get('SELECT COUNT(*) as count FROM routes')).count;
+    const totalSchedules = (await db.get('SELECT COUNT(*) as count FROM schedules')).count;
+    const totalBookings = (await db.get('SELECT COUNT(*) as count FROM bookings')).count;
+    const totalUsers = (await db.get('SELECT COUNT(*) as count FROM users')).count;
 
-    // Calculation model:
-    // In unnormalized denormalized designs:
-    // Every booking row repeatedly stores: passenger_name(50B), email(50B), phone(15B),
-    // src_city(30B), src_station(60B), dst_city(30B), dst_station(60B), bus_number(20B),
-    // operator(40B), bus_type(30B). Approx ~385 bytes per record of duplicated strings.
-    // In BusGo 3NF Normalized schema:
-    // Bookings stores only integer FKs: user_id(4B), schedule_id(4B), travel_date(10B), seat(2B), fare(8B), pnr(10B), qr(36B).
-    // Approx ~74 bytes per record. An 80.7% storage redundancy elimination, with 0 update/deletion anomalies.
-    
     res.json({
       success: true,
       normalization: {
@@ -2814,72 +2799,69 @@ app.get('/api/system/redundancy-metrics', (req, res) => {
  * Phase 3 Real-time Data Redundancy & Deduplication Audit Engine
  * Scans all database tables and verifies 0 duplicate anomalies across entities
  */
-app.get('/api/system/deduplication-audit', (req, res) => {
+app.get('/api/system/deduplication-audit', async (req, res) => {
   try {
     // 1. Confirmed Seat Duplicate Scan
-    const seatDups = db.prepare(`
+    const seatDups = await db.all(`
       SELECT schedule_id, travel_date, seat_number, COUNT(*) as duplicate_count
       FROM bookings
       WHERE booking_status = 'CONFIRMED'
       GROUP BY schedule_id, travel_date, seat_number
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
     // 2. Active Bus Pass Duplicate Scan
-    const passDups = db.prepare(`
-      SELECT user_id, pass_type, IFNULL(route_id, 0) as route_id, COUNT(*) as duplicate_count
+    const passDups = await db.all(`
+      SELECT user_id, pass_type, COALESCE(route_id, 0) as route_id, COUNT(*) as duplicate_count
       FROM bus_passes
       WHERE status = 'ACTIVE'
-      GROUP BY user_id, pass_type, IFNULL(route_id, 0)
-      HAVING duplicate_count > 1
-    `).all();
+      GROUP BY user_id, pass_type, COALESCE(route_id, 0)
+      HAVING COUNT(*) > 1
+    `);
 
     // 3. User Account Duplicate Scan
-    const emailDups = db.prepare(`
+    const emailDups = await db.all(`
       SELECT LOWER(email) as normalized_email, COUNT(*) as duplicate_count
       FROM users
       GROUP BY LOWER(email)
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
-    const phoneDups = db.prepare(`
+    const phoneDups = await db.all(`
       SELECT phone, COUNT(*) as duplicate_count
       FROM users
       GROUP BY phone
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
     // 4. Transit Station Duplicate Scan
-    const stationDups = db.prepare(`
+    const stationDups = await db.all(`
       SELECT LOWER(city) as city, LOWER(station_name) as station_name, COUNT(*) as duplicate_count
       FROM stations
       GROUP BY LOWER(city), LOWER(station_name)
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
     // 5. Route Topology Duplicate Scan
-    const routeDups = db.prepare(`
+    const routeDups = await db.all(`
       SELECT source_station_id, destination_station_id, COUNT(*) as duplicate_count
       FROM routes
       GROUP BY source_station_id, destination_station_id
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
     // 6. Schedule Slot Duplicate Scan
-    const scheduleDups = db.prepare(`
+    const scheduleDups = await db.all(`
       SELECT route_id, bus_id, departure_time, COUNT(*) as duplicate_count
       FROM schedules
       GROUP BY route_id, bus_id, departure_time
-      HAVING duplicate_count > 1
-    `).all();
+      HAVING COUNT(*) > 1
+    `);
 
-    // Aggregate anomaly count
     const totalAnomalies = seatDups.length + passDups.length + emailDups.length +
                            phoneDups.length + stationDups.length + routeDups.length + scheduleDups.length;
 
-    // Database integrity pragma
-    const integrityCheck = db.prepare('PRAGMA integrity_check;').all();
-    const fkViolations = db.prepare('PRAGMA foreign_key_check;').all();
+    const integrityReport = await db.getIntegrityReport();
 
     res.json({
       success: true,
@@ -2895,14 +2877,16 @@ app.get('/api/system/deduplication-audit', (req, res) => {
         schedule_duplicates: { count: scheduleDups.length, records: scheduleDups }
       },
       concurrency_safeguards: {
-        locking_mechanism: 'SQLite BEGIN IMMEDIATE transactional serialization',
+        locking_mechanism: db.isPostgres
+          ? 'PostgreSQL transactional row locking (SELECT ... FOR UPDATE)'
+          : 'SQLite BEGIN IMMEDIATE transactional serialization',
         seat_concurrency_defense: 'Partial unique index idx_unique_confirmed_seat',
         pass_concurrency_defense: 'Partial unique index idx_unique_active_pass',
         race_condition_immunity: true
       },
       database_integrity: {
-        pragma_integrity_check: integrityCheck[0]?.integrity_check || 'ok',
-        foreign_key_violations: fkViolations.length
+        pragma_integrity_check: integrityReport.integrityCheck,
+        foreign_key_violations: integrityReport.foreignKeyViolations
       },
       timestamp: new Date().toISOString()
     });
@@ -2919,31 +2903,26 @@ app.get('/api/system/deduplication-audit', (req, res) => {
  * POST /api/security/test-sqli
  * Interactive security test verifying parameterized defense against malicious payloads
  */
-app.post('/api/security/test-sqli', (req, res) => {
+app.post('/api/security/test-sqli', async (req, res) => {
   try {
     const { test_payload } = req.body;
     const payload = typeof test_payload === 'string' ? test_payload : "' OR '1'='1";
-    const clientIp = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '127.0.0.1';
+    const clientIp = req.headers['x-forwarded-for'] || req.socket?.remoteAddress || '127.0.0.1';
 
-    // Patterns typical of SQL injection attacks
     const isSqliAttempt = /('|"|;|--|\/\*|\*\/|UNION|SELECT|DROP|INSERT|DELETE|UPDATE|OR\s+1=1|OR\s+'1'='1')/i.test(payload);
 
-    // 100% Parameterized prepared statement execution
-    // SQLite treats `payload` purely as literal characters, NOT executable SQL grammar
-    const stmt = db.prepare('SELECT station_id, code, city, station_name FROM stations WHERE city = ?');
-    const safeResults = stmt.all(payload);
+    const safeResults = await db.all('SELECT station_id, code, city, station_name FROM stations WHERE city = ?', [payload]);
 
-    // Log the security audit event in database
-    db.prepare(`
+    await db.run(`
       INSERT INTO audit_logs (event_type, input_sample, is_sqli_blocked, client_ip, details)
       VALUES (?, ?, ?, ?, ?)
-    `).run(
+    `, [
       'SQLI_VERIFICATION_TEST',
       payload,
       isSqliAttempt ? 1 : 0,
       clientIp,
       'Parameterized query safely isolated input from SQL parsing engine.'
-    );
+    ]);
 
     res.json({
       success: true,
@@ -2956,7 +2935,7 @@ app.post('/api/security/test-sqli', (req, res) => {
       password_hashing: 'bcrypt (salt rounds 10, irreversible one-way hash)',
       sensitive_data_encryption: 'AES-256-GCM authenticated cipher with external key in .env',
       access_control: 'Bearer token session management + passenger verification on booking mutation',
-      explanation: 'In BusGo, all queries use prepared statements with strict parameter binding (node:sqlite DatabaseSync). The SQL database compiler parses the SQL AST before values are bound, making SQL injection impossible regardless of characters injected.'
+      explanation: 'In BusGo, all queries use prepared statements with strict parameter binding. The SQL database compiler parses the SQL AST before values are bound, making SQL injection impossible regardless of characters injected.'
     });
   } catch (err) {
     sendSecureError(res, err, 'Security test execution failed.');
@@ -2967,12 +2946,12 @@ app.post('/api/security/test-sqli', (req, res) => {
  * GET /api/security/status
  * Comprehensive Phase 4 security posture verification endpoint
  */
-app.get('/api/security/status', (req, res) => {
+app.get('/api/security/status', async (req, res) => {
   try {
-    const totalAuditLogs = db.prepare('SELECT COUNT(*) as count FROM audit_logs').all()[0].count;
-    const totalSqliBlocked = db.prepare('SELECT COUNT(*) as count FROM audit_logs WHERE is_sqli_blocked = 1').all()[0].count;
-    const totalEncryptedPasses = db.prepare("SELECT COUNT(*) as count FROM bus_passes WHERE id_proof_ref LIKE 'enc:%'").all()[0].count;
-    const totalRegisteredUsers = db.prepare('SELECT COUNT(*) as count FROM users WHERE password_hash IS NOT NULL').all()[0].count;
+    const totalAuditLogs = (await db.get('SELECT COUNT(*) as count FROM audit_logs')).count;
+    const totalSqliBlocked = (await db.get('SELECT COUNT(*) as count FROM audit_logs WHERE is_sqli_blocked = 1')).count;
+    const totalEncryptedPasses = (await db.get("SELECT COUNT(*) as count FROM bus_passes WHERE id_proof_ref LIKE 'enc:%'")).count;
+    const totalRegisteredUsers = (await db.get('SELECT COUNT(*) as count FROM users WHERE password_hash IS NOT NULL')).count;
 
     res.json({
       success: true,
@@ -3115,7 +3094,7 @@ async function handleChatbotQuery(req, res) {
     const query = message.trim().toLowerCase();
 
     // Session and Identity Context (Anti-IDOR / PII Protection)
-    const sessionUser = authenticateSession(req);
+    const sessionUser = await authenticateSession(req);
     const callerEmail = sanitizeInput(req.body.email || req.headers['x-user-email'] || '');
     const callerPhone = sanitizeInput(req.body.phone || req.headers['x-user-phone'] || '');
 
@@ -3125,7 +3104,7 @@ async function handleChatbotQuery(req, res) {
     const pnrMatch = message.match(/PNR-[A-F0-9]+/i);
     if (pnrMatch) {
       const pnr = pnrMatch[0].toUpperCase();
-      const bRows = db.prepare(`
+      const bRows = await db.all(`
         SELECT b.*, u.name, u.email, u.phone, src.city as src, dst.city as dst, 
                s.departure_time, bus.bus_number, bus.bus_type
         FROM bookings b
@@ -3136,7 +3115,7 @@ async function handleChatbotQuery(req, res) {
         JOIN stations src ON r.source_station_id = src.station_id
         JOIN stations dst ON r.destination_station_id = dst.station_id
         WHERE b.pnr = ?
-      `).all(pnr);
+      `, [pnr]);
 
       if (bRows.length === 0) {
         return res.json({
@@ -3183,7 +3162,7 @@ async function handleChatbotQuery(req, res) {
     if (query.includes('my booking') || query.includes('my ticket') || query.includes('my reservation')) {
       if (sessionUser || callerEmail) {
         const userBookings = sessionUser
-          ? db.prepare(`
+          ? await db.all(`
               SELECT b.pnr, b.travel_date, b.seat_number, b.fare_paid, b.booking_status,
                      src.city as src, dst.city as dst, s.departure_time
               FROM bookings b
@@ -3193,8 +3172,8 @@ async function handleChatbotQuery(req, res) {
               JOIN stations dst ON r.destination_station_id = dst.station_id
               WHERE b.user_id = ?
               ORDER BY b.booking_id DESC LIMIT 5
-            `).all(sessionUser.user_id)
-          : db.prepare(`
+            `, [sessionUser.user_id])
+          : await db.all(`
               SELECT b.pnr, b.travel_date, b.seat_number, b.fare_paid, b.booking_status,
                      src.city as src, dst.city as dst, s.departure_time
               FROM bookings b
@@ -3205,7 +3184,7 @@ async function handleChatbotQuery(req, res) {
               JOIN stations dst ON r.destination_station_id = dst.station_id
               WHERE LOWER(u.email) = LOWER(?)
               ORDER BY b.booking_id DESC LIMIT 5
-            `).all(callerEmail);
+            `, [callerEmail]);
 
         if (userBookings.length > 0) {
           const list = userBookings.map(b => 
@@ -3241,12 +3220,12 @@ async function handleChatbotQuery(req, res) {
     const passMatch = message.match(/BP-2026-[A-F0-9]+/i);
     if (passMatch) {
       const pNum = passMatch[0].toUpperCase();
-      const pRows = db.prepare(`
+      const pRows = await db.all(`
         SELECT p.*, u.name, u.email, u.phone 
         FROM bus_passes p
         JOIN users u ON p.user_id = u.user_id
         WHERE p.pass_number = ?
-      `).all(pNum);
+      `, [pNum]);
 
       if (pRows.length === 0) {
         return res.json({
@@ -3297,16 +3276,16 @@ async function handleChatbotQuery(req, res) {
     if (query.includes('my pass') || query.includes('my bus pass')) {
       if (sessionUser || callerEmail) {
         const userPasses = sessionUser
-          ? db.prepare(`
+          ? await db.all(`
               SELECT pass_number, pass_type, valid_from, valid_until, status, id_proof_ref
               FROM bus_passes WHERE user_id = ? ORDER BY pass_id DESC LIMIT 5
-            `).all(sessionUser.user_id)
-          : db.prepare(`
+            `, [sessionUser.user_id])
+          : await db.all(`
               SELECT p.pass_number, p.pass_type, p.valid_from, p.valid_until, p.status, p.id_proof_ref
               FROM bus_passes p
               JOIN users u ON p.user_id = u.user_id
               WHERE LOWER(u.email) = LOWER(?) ORDER BY p.pass_id DESC LIMIT 5
-            `).all(callerEmail);
+            `, [callerEmail]);
 
         if (userPasses.length > 0) {
           const today = new Date().toISOString().split('T')[0];
@@ -3348,7 +3327,7 @@ async function handleChatbotQuery(req, res) {
     const targetDate = dateMatch ? dateMatch[1] : new Date().toISOString().split('T')[0];
 
     // Canonical Station Matching
-    const canonicalCities = db.prepare('SELECT DISTINCT city FROM stations').all().map(c => c.city.toLowerCase());
+    const canonicalCities = (await db.all('SELECT DISTINCT city FROM stations')).map(c => c.city.toLowerCase());
     const matchedCities = canonicalCities.filter(c => query.includes(c));
 
     if (isSeatInquiry) {
@@ -3356,7 +3335,7 @@ async function handleChatbotQuery(req, res) {
       if (matchedCities.length >= 2) {
         const c1 = matchedCities[0];
         const c2 = matchedCities[1];
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.schedule_id, s.departure_time, s.arrival_time, s.base_fare, 
                  b.bus_number, b.bus_type, b.total_seats,
                  src.city as src, dst.city as dst 
@@ -3368,10 +3347,10 @@ async function handleChatbotQuery(req, res) {
           WHERE (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
              OR (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
           ORDER BY s.departure_time ASC
-        `).all(`%${c1}%`, `%${c2}%`, `%${c2}%`, `%${c1}%`);
+        `, [`%${c1}%`, `%${c2}%`, `%${c2}%`, `%${c1}%`]);
       } else if (matchedCities.length === 1) {
         const c = matchedCities[0];
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.schedule_id, s.departure_time, s.arrival_time, s.base_fare, 
                  b.bus_number, b.bus_type, b.total_seats,
                  src.city as src, dst.city as dst 
@@ -3382,9 +3361,9 @@ async function handleChatbotQuery(req, res) {
           JOIN buses b ON s.bus_id = b.bus_id
           WHERE LOWER(src.city) LIKE ? OR LOWER(dst.city) LIKE ?
           ORDER BY s.departure_time ASC LIMIT 4
-        `).all(`%${c}%`, `%${c}%`);
+        `, [`%${c}%`, `%${c}%`]);
       } else {
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.schedule_id, s.departure_time, s.arrival_time, s.base_fare, 
                  b.bus_number, b.bus_type, b.total_seats,
                  src.city as src, dst.city as dst 
@@ -3394,20 +3373,20 @@ async function handleChatbotQuery(req, res) {
           JOIN stations dst ON r.destination_station_id = dst.station_id
           JOIN buses b ON s.bus_id = b.bus_id
           ORDER BY s.departure_time ASC LIMIT 4
-        `).all();
+        `);
       }
 
       if (schedules.length > 0) {
-        const availabilityList = schedules.map(s => {
-          const bookedRow = db.prepare(`
+        const availabilityList = (await Promise.all(schedules.map(async (s) => {
+          const bookedRow = await db.get(`
             SELECT COUNT(*) as booked_count 
             FROM bookings 
             WHERE schedule_id = ? AND travel_date = ? AND booking_status = 'CONFIRMED'
-          `).get(s.schedule_id, targetDate);
+          `, [s.schedule_id, targetDate]);
           const booked = bookedRow ? bookedRow.booked_count : 0;
           const available = Math.max(0, s.total_seats - booked);
           return `• **${s.src} ➔ ${s.dst}** (${s.departure_time}) | *${s.bus_type}* (${s.bus_number})\n  💺 **${available} seats available** out of ${s.total_seats} (${booked} reserved) | Fare: ₹${s.base_fare}`;
-        }).join('\n\n');
+        }))).join('\n\n');
 
         return res.json({
           success: true,
@@ -3425,7 +3404,7 @@ async function handleChatbotQuery(req, res) {
     if (isFareInquiry) {
       let fareSchedules;
       if (matchedCities.length >= 2) {
-        fareSchedules = db.prepare(`
+        fareSchedules = await db.all(`
           SELECT s.departure_time, s.base_fare, b.bus_number, b.bus_type, src.city as src, dst.city as dst, r.distance_km
           FROM schedules s
           JOIN routes r ON s.route_id = r.route_id
@@ -3435,9 +3414,9 @@ async function handleChatbotQuery(req, res) {
           WHERE (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
              OR (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
           ORDER BY s.base_fare ASC
-        `).all(`%${matchedCities[0]}%`, `%${matchedCities[1]}%`, `%${matchedCities[1]}%`, `%${matchedCities[0]}%`);
+        `, [`%${matchedCities[0]}%`, `%${matchedCities[1]}%`, `%${matchedCities[1]}%`, `%${matchedCities[0]}%`]);
       } else {
-        fareSchedules = db.prepare(`
+        fareSchedules = await db.all(`
           SELECT s.departure_time, s.base_fare, b.bus_number, b.bus_type, src.city as src, dst.city as dst, r.distance_km
           FROM schedules s
           JOIN routes r ON s.route_id = r.route_id
@@ -3445,7 +3424,7 @@ async function handleChatbotQuery(req, res) {
           JOIN stations dst ON r.destination_station_id = dst.station_id
           JOIN buses b ON s.bus_id = b.bus_id
           ORDER BY s.base_fare ASC LIMIT 5
-        `).all();
+        `);
       }
 
       if (fareSchedules.length > 0) {
@@ -3477,7 +3456,6 @@ async function handleChatbotQuery(req, res) {
     // 8. CodeAlpha Cloud Requirements & Architecture Questions
     // --------------------------------------------------------------------------
     if (query.includes('redundancy') || query.includes('normalization') || query.includes('3nf') || query.includes('database')) {
-      const stats = db.prepare('SELECT COUNT(*) as c FROM stations').get();
       return res.json({
         success: true,
         reply: `📊 **Data Redundancy Removal in BusGo (3NF Architecture)**:\n\nBusGo enforces Third Normal Form relational normalization:\n• **1NF**: Atomic scalar values in every attribute; zero multivalued arrays.\n• **2NF**: No partial functional dependencies; route stops segregated into \`route_stops\`.\n• **3NF**: Zero transitive dependencies; stations, fleet, routes, and user profiles decoupled into canonical tables.\n\n💡 **Measurable Impact**: Eliminates **~80.7% redundant string byte overhead** across schedules and prevents insertion, update, and deletion anomalies.`,
@@ -3489,7 +3467,7 @@ async function handleChatbotQuery(req, res) {
     if (query.includes('sql') || query.includes('injection') || query.includes('security') || query.includes('sqli') || query.includes('parameter')) {
       return res.json({
         success: true,
-        reply: `🛡️ **SQL Injection Security & Sensitive Data Architecture**:\n\n• **100% Parameterized Prepared Statements**: Uses \`node:sqlite DatabaseSync\` to parse SQL statements prior to binding parameters. Untrusted input cannot alter AST query semantics.\n• **Password Security**: Passwords hashed using standard \`bcrypt\` salted algorithms ($2b$10$).\n• **AES-256-GCM Encryption**: Sensitive ID proofs encrypted at rest with hardware-accelerated AES-GCM.\n• **Cryptographic Verification**: HMAC-SHA256 signatures detect database record tampering.\n• **Security Audit**: Every security event is logged in \`audit_logs\`.\n\nOpen the **Security Audit** modal to inspect the live defense system!`,
+        reply: `🛡️ **SQL Injection Security & Sensitive Data Architecture**:\n\n• **100% Parameterized Prepared Statements**: Uses strict parameter binding so untrusted input cannot alter SQL AST query semantics.\n• **Password Security**: Passwords hashed using standard \`bcrypt\` salted algorithms ($2b$10$).\n• **AES-256-GCM Encryption**: Sensitive ID proofs encrypted at rest with hardware-accelerated AES-GCM.\n• **Cryptographic Verification**: HMAC-SHA256 signatures detect database record tampering.\n• **Security Audit**: Every security event is logged in \`audit_logs\`.\n\nOpen the **Security Audit** modal to inspect the live defense system!`,
         category: 'security',
         provider: 'busgo_local_rag_engine'
       });
@@ -3508,15 +3486,15 @@ async function handleChatbotQuery(req, res) {
     if (isRouteOrScheduleInquiry) {
       // Check if user is asking for general routes overview
       if (query.includes('what route') || query.includes('list route') || query.includes('all route') || (query.includes('route') && matchedCities.length === 0)) {
-        const routes = db.prepare(`
+        const routes = await db.all(`
           SELECT r.route_id, src.city as src, dst.city as dst, r.distance_km, r.est_minutes,
                  COUNT(s.schedule_id) as daily_schedules
           FROM routes r
           JOIN stations src ON r.source_station_id = src.station_id
           JOIN stations dst ON r.destination_station_id = dst.station_id
           LEFT JOIN schedules s ON r.route_id = s.route_id
-          GROUP BY r.route_id
-        `).all();
+          GROUP BY r.route_id, src.city, dst.city, r.distance_km, r.est_minutes
+        `);
 
         const routeList = routes.map(r => 
           `• **${r.src} ➔ ${r.dst}** (${r.distance_km} km, ~${Math.floor(r.est_minutes / 60)}h ${r.est_minutes % 60}m) — ${r.daily_schedules} daily departures`
@@ -3533,7 +3511,7 @@ async function handleChatbotQuery(req, res) {
       // Specific schedule lookup
       let schedules;
       if (matchedCities.length >= 2) {
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.*, b.bus_type, b.bus_number, src.city as src, dst.city as dst 
           FROM schedules s
           JOIN routes r ON s.route_id = r.route_id
@@ -3543,9 +3521,9 @@ async function handleChatbotQuery(req, res) {
           WHERE (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
              OR (LOWER(src.city) LIKE ? AND LOWER(dst.city) LIKE ?)
           ORDER BY s.departure_time ASC
-        `).all(`%${matchedCities[0]}%`, `%${matchedCities[1]}%`, `%${matchedCities[1]}%`, `%${matchedCities[0]}%`);
+        `, [`%${matchedCities[0]}%`, `%${matchedCities[1]}%`, `%${matchedCities[1]}%`, `%${matchedCities[0]}%`]);
       } else if (matchedCities.length === 1) {
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.*, b.bus_type, b.bus_number, src.city as src, dst.city as dst 
           FROM schedules s
           JOIN routes r ON s.route_id = r.route_id
@@ -3554,9 +3532,9 @@ async function handleChatbotQuery(req, res) {
           JOIN buses b ON s.bus_id = b.bus_id
           WHERE LOWER(src.city) LIKE ? OR LOWER(dst.city) LIKE ?
           ORDER BY s.departure_time ASC LIMIT 4
-        `).all(`%${matchedCities[0]}%`, `%${matchedCities[0]}%`);
+        `, [`%${matchedCities[0]}%`, `%${matchedCities[0]}%`]);
       } else {
-        schedules = db.prepare(`
+        schedules = await db.all(`
           SELECT s.*, b.bus_type, b.bus_number, src.city as src, dst.city as dst 
           FROM schedules s
           JOIN routes r ON s.route_id = r.route_id
@@ -3564,7 +3542,7 @@ async function handleChatbotQuery(req, res) {
           JOIN stations dst ON r.destination_station_id = dst.station_id
           JOIN buses b ON s.bus_id = b.bus_id
           ORDER BY s.departure_time ASC LIMIT 4
-        `).all();
+        `);
       }
 
       if (schedules.length > 0) {
@@ -3622,7 +3600,8 @@ app.post('/api/chatbot/query', handleChatbotQuery);
 app.post('/api/ai-chat', handleChatbotQuery);
 
 // Start Express Server with automatic fallback if port is in use
-function startServer(portToTry) {
+async function startServer(portToTry) {
+  await ensureDbReady();
   const srv = app.listen(portToTry, () => {
     console.log(`====================================================`);
     console.log(`🚍 BusGo Cloud Computing Application running on:`);
@@ -3643,7 +3622,10 @@ function startServer(portToTry) {
 }
 
 if (require.main === module) {
-  startServer(PORT);
+  startServer(PORT).catch((err) => {
+    console.error('Failed to start BusGo server:', err);
+    process.exit(1);
+  });
 }
 
-module.exports = { app, startServer };
+module.exports = { app, startServer, ensureDbReady };

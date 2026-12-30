@@ -14,11 +14,12 @@
  * 10. Existing database records & relationships
  */
 
-const { app } = require('./server');
-const { db } = require('./database/db');
 const { PassThrough } = require('stream');
 const http = require('http');
 const crypto = require('crypto');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { app, db, ensureDbReady } = initIsolatedTestDb({ copyExisting: true });
 
 function dispatch(appInstance, options) {
   return new Promise((resolve, reject) => {
@@ -101,9 +102,10 @@ async function runBusPassAudit() {
   console.log('🎫 BUSGO CLOUD-BASED BUS PASS SYSTEM - FULL FUNCTIONAL AUDIT');
   console.log('================================================================\n');
 
+  await ensureDbReady();
   // Baseline database snapshot
-  const initialPassCount = db.prepare('SELECT COUNT(*) as c FROM bus_passes').get().c;
-  const initialUserCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
+  const initialPassCount = (await db.get('SELECT COUNT(*) as c FROM bus_passes')).c;
+  const initialUserCount = (await db.get('SELECT COUNT(*) as c FROM users')).c;
   console.log(`[PRE-CHECK] Baseline database records: ${initialPassCount} bus passes, ${initialUserCount} users.\n`);
 
   let testPassNumber = null;
@@ -220,8 +222,8 @@ async function runBusPassAudit() {
     assert(applyRes.body.pass.id_proof_masked !== rawIdProof, 'Returned ID proof is masked in public response');
 
     // Raw database verification
-    const dbPassRow = db.prepare('SELECT * FROM bus_passes WHERE pass_number = ?').get(testPassNumber);
-    assert(dbPassRow !== undefined, 'Pass successfully persisted in SQLite bus_passes table');
+    const dbPassRow = await db.get('SELECT * FROM bus_passes WHERE pass_number = ?', [testPassNumber]);
+    assert(dbPassRow !== null && dbPassRow !== undefined, 'Pass successfully persisted in SQLite bus_passes table');
     assert(dbPassRow.pass_type === 'STUDENT_MONTHLY', 'Database records exact pass_type');
     assert(dbPassRow.status === 'ACTIVE', 'Database persists initial status as ACTIVE');
     assert(dbPassRow.fare_paid === 650, 'Database persists correct numeric fare');
@@ -259,13 +261,13 @@ async function runBusPassAudit() {
 
     // 4b. Dynamic Expired Evaluation Check
     // Verify that the backend dynamically computes EXPIRED when valid_until is past
-    const simulatedPastPass = db.prepare(`
+    const simulatedPastPass = await db.get(`
       SELECT p.*, u.email, u.name 
       FROM bus_passes p 
       JOIN users u ON p.user_id = u.user_id 
       WHERE valid_until < date('now') 
       LIMIT 1
-    `).get();
+    `);
 
     if (simulatedPastPass) {
       const pastPassRes = await dispatch(app, { method: 'GET', url: `/api/passes/${simulatedPastPass.pass_number}` });
@@ -280,7 +282,7 @@ async function runBusPassAudit() {
     // 4c. Pending Pass Status Audit (UNIMPLEMENTED FEATURE CHECK)
     // BusGo uses an automated instant-issuance model where passes are directly issued as ACTIVE.
     // There is no admin approval workflow or PENDING status in the schema.
-    const pendingStatusCount = db.prepare("SELECT COUNT(*) as c FROM bus_passes WHERE status = 'PENDING'").get().c;
+    const pendingStatusCount = (await db.get("SELECT COUNT(*) as c FROM bus_passes WHERE status = 'PENDING'")).c;
     const schemaHasPendingConstraint = false; // Schema comment specifies: 'ACTIVE', 'EXPIRED', 'SUSPENDED', 'SUPERSEDED'
     assertUnimplemented(
       pendingStatusCount === 0 && !schemaHasPendingConstraint,
@@ -288,7 +290,7 @@ async function runBusPassAudit() {
     );
 
     // 4d. Suspended Pass Status Check
-    const suspendedCheck = db.prepare("SELECT COUNT(*) as c FROM bus_passes WHERE status = 'SUSPENDED'").get().c;
+    const suspendedCheck = (await db.get("SELECT COUNT(*) as c FROM bus_passes WHERE status = 'SUSPENDED'")).c;
     assert(suspendedCheck >= 0, `Schema recognizes SUSPENDED status (currently ${suspendedCheck} suspended records)`);
 
     // ------------------------------------------------------------------------
@@ -330,15 +332,15 @@ async function runBusPassAudit() {
     assert(authRenewRes.body.new_valid_until > expectedEndStr, `new_valid_until extended into future: ${authRenewRes.body.new_valid_until}`);
 
     // Verify updated hash in database matches new expiry date
-    const renewedDbRow = db.prepare('SELECT * FROM bus_passes WHERE pass_number = ?').get(testPassNumber);
+    const renewedDbRow = await db.get('SELECT * FROM bus_passes WHERE pass_number = ?', [testPassNumber]);
     const expectedRenewedHash = crypto.createHmac('sha256', process.env.BUSGO_HMAC_SECRET)
       .update(`${testPassNumber}:${testEmail}:${renewedDbRow.valid_until}:${renewedDbRow.pass_type}`)
       .digest('hex');
     assert(renewedDbRow.verification_hash === expectedRenewedHash, 'Cryptographic verification hash accurately recalculated on renewal');
 
     // 5d. Verify audit log entry
-    const auditRenew = db.prepare("SELECT * FROM audit_logs WHERE event_type = 'PASS_RENEWED' AND input_sample = ?").get(testPassNumber);
-    assert(auditRenew !== undefined, 'Pass renewal recorded in security audit_logs table');
+    const auditRenew = await db.get("SELECT * FROM audit_logs WHERE event_type = 'PASS_RENEWED' AND input_sample = ?", [testPassNumber]);
+    assert(auditRenew !== null && auditRenew !== undefined, 'Pass renewal recorded in security audit_logs table');
 
     // ------------------------------------------------------------------------
     // SECTION 6: User Authentication & Pass Ownership
@@ -426,7 +428,7 @@ async function runBusPassAudit() {
     assert(dupRes.body.error.includes('already holds an active') || dupRes.body.error.includes('Redundant pass issuance prevented'), 'Response provides clear redundancy prevention message');
 
     // 8b. Database partial unique index check
-    const indexes = db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bus_passes'").all();
+    const indexes = await db.all("SELECT name, sql FROM sqlite_master WHERE type = 'index' AND tbl_name = 'bus_passes'");
     const uniqueActiveIndex = indexes.find(i => i.name === 'idx_unique_active_pass');
     assert(uniqueActiveIndex !== undefined, 'Database contains partial unique index idx_unique_active_pass');
     assert(uniqueActiveIndex.sql.includes('WHERE status = \'ACTIVE\''), 'Index enforces uniqueness strictly on ACTIVE passes');
@@ -442,7 +444,7 @@ async function runBusPassAudit() {
     console.log('\n--- SECTION 9: Backend API Security ---');
 
     // 9a. AES-256-GCM encryption verification
-    const rawPass = db.prepare('SELECT id_proof_ref FROM bus_passes WHERE pass_number = ?').get(testPassNumber);
+    const rawPass = await db.get('SELECT id_proof_ref FROM bus_passes WHERE pass_number = ?', [testPassNumber]);
     const parts = rawPass.id_proof_ref.split(':');
     assert(parts.length === 4 && parts[0] === 'enc', 'Encrypted ID proof follows standard enc:iv:tag:ciphertext format');
     assert(parts[1].length === 24, 'IV is 12 bytes (24 hex characters)');
@@ -464,13 +466,13 @@ async function runBusPassAudit() {
     const originalHash = renewedDbRow.verification_hash;
     const originalExpiry = renewedDbRow.valid_until;
 
-    db.prepare("UPDATE bus_passes SET valid_until = '2099-12-31' WHERE pass_number = ?").run(testPassNumber);
+    await db.run("UPDATE bus_passes SET valid_until = '2099-12-31' WHERE pass_number = ?", [testPassNumber]);
     const tamperedRes = await dispatch(app, { method: 'GET', url: `/api/passes/verify/${testPassNumber}` });
     assert(tamperedRes.body.verification_status === 'TAMPERED', 'Conductor verifier immediately detects tampered validity date as TAMPERED');
     assert(tamperedRes.body.cryptographic_signature_valid === false, 'Tampered record flags cryptographic_signature_valid: false');
 
     // Restore authentic signature
-    db.prepare("UPDATE bus_passes SET valid_until = ?, verification_hash = ? WHERE pass_number = ?").run(originalExpiry, originalHash, testPassNumber);
+    await db.run("UPDATE bus_passes SET valid_until = ?, verification_hash = ? WHERE pass_number = ?", [originalExpiry, originalHash, testPassNumber]);
     const restoredRes = await dispatch(app, { method: 'GET', url: `/api/passes/verify/${testPassNumber}` });
     assert(restoredRes.body.verification_status === 'VERIFIED_VALID', 'Restored pass returns back to VERIFIED_VALID');
 
@@ -479,13 +481,10 @@ async function runBusPassAudit() {
     // ------------------------------------------------------------------------
     console.log('\n--- SECTION 10: Existing Database Records & Relationships ---');
 
-    // 10a. Foreign key integrity
-    const fkCheck = db.prepare('PRAGMA foreign_key_check(bus_passes);').all();
-    assert(fkCheck.length === 0, `PRAGMA foreign_key_check on bus_passes confirms 0 violations`);
-
-    // 10b. PRAGMA integrity check
-    const integrity = db.prepare('PRAGMA integrity_check;').all();
-    assert(integrity[0].integrity_check === 'ok', 'SQLite engine PRAGMA integrity_check reports ok');
+    // 10a. Foreign key integrity & PRAGMA integrity check
+    const integrityReport = await db.getIntegrityReport();
+    assert(integrityReport.foreignKeyViolations === 0, `PRAGMA foreign_key_check confirms 0 violations`);
+    assert(integrityReport.integrityCheck === 'ok', 'SQLite engine PRAGMA integrity_check reports ok');
 
     // 10c. Index presence verification
     const indexNames = indexes.map(i => i.name);
@@ -500,19 +499,20 @@ async function runBusPassAudit() {
     // (Fulfills constraint: "Do not create fake pass records / Do not delete existing passes")
     // ------------------------------------------------------------------------
     if (testPassNumber) {
-      db.prepare('DELETE FROM audit_logs WHERE input_sample = ?').run(testPassNumber);
-      db.prepare('DELETE FROM bus_passes WHERE pass_number = ?').run(testPassNumber);
+      await db.run('DELETE FROM audit_logs WHERE input_sample = ?', [testPassNumber]);
+      await db.run('DELETE FROM bus_passes WHERE pass_number = ?', [testPassNumber]);
     }
-    db.prepare('DELETE FROM users WHERE email = ?').run(testEmail);
+    await db.run('DELETE FROM users WHERE email = ?', [testEmail]);
 
-    const finalPassCount = db.prepare('SELECT COUNT(*) as c FROM bus_passes').get().c;
-    const finalUserCount = db.prepare('SELECT COUNT(*) as c FROM users').get().c;
+    const finalPassCount = (await db.get('SELECT COUNT(*) as c FROM bus_passes')).c;
+    const finalUserCount = (await db.get('SELECT COUNT(*) as c FROM users')).c;
 
     console.log('\n----------------------------------------------------------------');
     console.log(`[CLEANUP] Test records safely cleaned up.`);
     console.log(`Database state: ${finalPassCount} passes (initial: ${initialPassCount}), ${finalUserCount} users (initial: ${initialUserCount}).`);
     console.log('Zero fake records remain in database. Existing data strictly preserved.');
     console.log('----------------------------------------------------------------\n');
+    await db.close();
   }
 
   console.log('================================================================');

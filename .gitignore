@@ -10,3 +10,4 @@ database/*.db
 database/backups/
 database/*.sqlite*
 .vercel/
+.neon

@@ -14,10 +14,11 @@
  * 11. Rebooking of released seats after cancellation
  */
 
-const { app } = require('./server');
-const { db } = require('./database/db');
 const http = require('http');
 const { PassThrough } = require('stream');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { app, db, ensureDbReady } = initIsolatedTestDb({ copyExisting: false });
 
 function dispatch(appInstance, { method, url, body = null, headers = {} }) {
   return new Promise((resolve, reject) => {
@@ -92,6 +93,7 @@ async function runTests() {
   }
 
   try {
+    await ensureDbReady();
     // Unique test date far in the future
     const randMonth = String(Math.floor(1 + Math.random() * 12)).padStart(2, '0');
     const randDay = String(Math.floor(1 + Math.random() * 28)).padStart(2, '0');
@@ -99,7 +101,7 @@ async function runTests() {
     const testDate = `${randYear}-${randMonth}-${randDay}`;
     const scheduleId = 1; // Pune to Mumbai (base fare is 380)
 
-    const sch = db.prepare('SELECT s.*, b.total_seats FROM schedules s JOIN buses b ON s.bus_id = b.bus_id WHERE s.schedule_id = ?').get(scheduleId);
+    const sch = await db.get('SELECT s.*, b.total_seats FROM schedules s JOIN buses b ON s.bus_id = b.bus_id WHERE s.schedule_id = ?', [scheduleId]);
     const baseFare = sch.base_fare;
     console.log(`[INFO] Testing on Schedule #${scheduleId}: Pune ➔ Mumbai, Base Fare = ₹${baseFare}, Capacity = ${sch.total_seats}, Travel Date = ${testDate}\n`);
 
@@ -126,8 +128,8 @@ async function runTests() {
     const singlePnr = res1.body.booking.pnr;
 
     // Verify in database
-    const dbSingle = db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(singlePnr);
-    const dbSinglePassengers = db.prepare('SELECT * FROM booking_passengers WHERE booking_id = ?').all(dbSingle.booking_id);
+    const dbSingle = await db.get('SELECT * FROM bookings WHERE pnr = ?', [singlePnr]);
+    const dbSinglePassengers = await db.all('SELECT * FROM booking_passengers WHERE booking_id = ?', [dbSingle.booking_id]);
     assert(dbSingle && dbSingle.fare_paid === baseFare, 'Database master booking row stores authorized fare');
     assert(dbSinglePassengers.length === 1 && dbSinglePassengers[0].seat_number === 1, 'Database child booking_passengers row stores seat 1');
 
@@ -181,8 +183,8 @@ async function runTests() {
     const fourSeatPnr = res3.body.booking.pnr;
 
     // Verify 4-seat database persistence
-    const dbFour = db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(fourSeatPnr);
-    const dbFourPassengers = db.prepare('SELECT * FROM booking_passengers WHERE booking_id = ? ORDER BY seat_number ASC').all(dbFour.booking_id);
+    const dbFour = await db.get('SELECT * FROM bookings WHERE pnr = ?', [fourSeatPnr]);
+    const dbFourPassengers = await db.all('SELECT * FROM booking_passengers WHERE booking_id = ? ORDER BY seat_number ASC', [dbFour.booking_id]);
     assert(dbFourPassengers.length === 4, 'Database persists 4 distinct passenger rows under single booking ID');
     assert(dbFourPassengers.map(p => p.seat_number).join(',') === '21,22,23,24', 'All seat numbers match in database');
 
@@ -272,7 +274,7 @@ async function runTests() {
     // TEST 7: Atomic Rollback on Partial Seat Collision
     console.log('\n--- Test 7: Atomic Rollback on Multi-Seat Partial Collision ---');
     // Request seats [15, 10, 16] where 10 is already booked, but 15 and 16 are currently available
-    const countBefore = db.prepare('SELECT count(*) as c FROM booking_passengers WHERE schedule_id = ? AND travel_date = ?').get(scheduleId, testDate).c;
+    const countBefore = (await db.get('SELECT count(*) as c FROM booking_passengers WHERE schedule_id = ? AND travel_date = ?', [scheduleId, testDate])).c;
     const resCollision = await dispatch(app, {
       method: 'POST',
       url: '/api/bookings',
@@ -289,9 +291,9 @@ async function runTests() {
       }
     });
     assert(resCollision.status === 409, 'Rejects entire multi-seat request if any seat is conflicted');
-    const countAfter = db.prepare('SELECT count(*) as c FROM booking_passengers WHERE schedule_id = ? AND travel_date = ?').get(scheduleId, testDate).c;
+    const countAfter = (await db.get('SELECT count(*) as c FROM booking_passengers WHERE schedule_id = ? AND travel_date = ?', [scheduleId, testDate])).c;
     assert(countBefore === countAfter, 'Entire transaction rolled back: seat count untouched in database');
-    const checkSeat15 = db.prepare('SELECT * FROM booking_passengers WHERE schedule_id = ? AND travel_date = ? AND seat_number = 15').get(scheduleId, testDate);
+    const checkSeat15 = await db.get('SELECT * FROM booking_passengers WHERE schedule_id = ? AND travel_date = ? AND seat_number = 15', [scheduleId, testDate]);
     assert(!checkSeat15, 'Seat 15 was NOT booked (clean atomic rollback)');
 
     // TEST 8: PNR Retrieval with Full Multi-Passenger Details
@@ -366,6 +368,7 @@ async function runTests() {
     console.error('[TEST FATAL ERROR]', err);
     failed++;
   } finally {
+    await db.close();
     process.exit(failed > 0 ? 1 : 0);
   }
 }

@@ -4,11 +4,12 @@
  * Multiple Seat Booking System & Preserved Core Functionality
  */
 
-const { app } = require('./server');
-const { db } = require('./database/db');
 const http = require('http');
 const { PassThrough } = require('stream');
 const fs = require('fs');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { app, db, ensureDbReady } = initIsolatedTestDb({ copyExisting: false });
 
 function dispatch(appInstance, { method, url, body = null, headers = {} }) {
   return new Promise((resolve, reject) => {
@@ -83,11 +84,12 @@ async function runTestSuite() {
   }
 
   try {
+    await ensureDbReady();
     const randMonth = String(Math.floor(1 + Math.random() * 12)).padStart(2, '0');
     const randDay = String(Math.floor(1 + Math.random() * 28)).padStart(2, '0');
     const travelDate = `2028-${randMonth}-${randDay}`;
     const scheduleId = 1; // Pune ➔ Mumbai
-    const schedule = db.prepare('SELECT s.*, b.total_seats FROM schedules s JOIN buses b ON s.bus_id = b.bus_id WHERE s.schedule_id = ?').get(scheduleId);
+    const schedule = await db.get('SELECT s.*, b.total_seats FROM schedules s JOIN buses b ON s.bus_id = b.bus_id WHERE s.schedule_id = ?', [scheduleId]);
     const baseFare = schedule.base_fare;
 
     // SECTION 1: Multi-Seat Booking Variations (1, 2, 3, 4 seats)
@@ -182,11 +184,11 @@ async function runTestSuite() {
 
     // SECTION 2: Database Normalization & Relationship Persistence
     console.log('\n--- SECTION 2: Database Schema & Relationships ---');
-    const dbBooking4 = db.prepare('SELECT * FROM bookings WHERE pnr = ?').get(pnr4);
+    const dbBooking4 = await db.get('SELECT * FROM bookings WHERE pnr = ?', [pnr4]);
     assert(dbBooking4.total_seats === 4, 'Master bookings table stores total_seats = 4');
     assert(dbBooking4.seats_list === '25, 26, 27, 28', 'Master bookings table stores seats_list');
 
-    const dbPassengers4 = db.prepare('SELECT * FROM booking_passengers WHERE booking_id = ? ORDER BY seat_number ASC').all(dbBooking4.booking_id);
+    const dbPassengers4 = await db.all('SELECT * FROM booking_passengers WHERE booking_id = ? ORDER BY seat_number ASC', [dbBooking4.booking_id]);
     assert(dbPassengers4.length === 4, 'Child booking_passengers table stores exactly 4 passenger rows');
     assert(dbPassengers4[0].passenger_name === 'Anil Sharma' && dbPassengers4[0].age === 52, 'Passenger 1 name & age saved accurately');
     assert(dbPassengers4[3].passenger_name === 'Divya Sharma' && dbPassengers4[3].gender === 'Female', 'Passenger 4 name & gender saved accurately');
@@ -225,7 +227,7 @@ async function runTestSuite() {
       }
     });
     assert(resPartialConflict.status === 409, 'Rolls back entire multi-seat booking when 1 seat is taken');
-    const checkSeat35 = db.prepare('SELECT * FROM booking_passengers WHERE schedule_id = ? AND travel_date = ? AND seat_number = 35').get(scheduleId, travelDate);
+    const checkSeat35 = await db.get('SELECT * FROM booking_passengers WHERE schedule_id = ? AND travel_date = ? AND seat_number = 35', [scheduleId, travelDate]);
     assert(!checkSeat35, 'Seat 35 was NOT booked; atomic transaction cleanly rolled back');
 
     // Server-Side Fare Tampering Defense
@@ -328,8 +330,8 @@ async function runTestSuite() {
     const testEmail = `phase2.auth.${Date.now()}@busgo.cloud`;
     const testPhone = '98' + String(Date.now()).slice(-8);
     const passwordHash = bcrypt.hashSync('Password@123', 10);
-    db.prepare("INSERT INTO users (name, email, phone, password_hash, is_verified, role) VALUES (?, ?, ?, ?, 1, 'passenger')")
-      .run('Phase2 Verified User', testEmail, testPhone, passwordHash);
+    await db.run("INSERT INTO users (name, email, phone, password_hash, is_verified, role) VALUES (?, ?, ?, ?, 1, 'passenger')",
+      ['Phase2 Verified User', testEmail, testPhone, passwordHash]);
 
     const resLogin = await dispatch(app, {
       method: 'POST',
@@ -378,6 +380,7 @@ async function runTestSuite() {
     console.error('[FATAL ERROR IN TEST SUITE]', err);
     failed++;
   } finally {
+    await db.close();
     process.exit(failed > 0 ? 1 : 0);
   }
 }

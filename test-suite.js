@@ -11,12 +11,14 @@
  * 8. Phase 4 Access Control & IDOR Defense (Booking Cancellation Authorization)
  * 9. Phase 4 Database Error Sanitization & Security Posture Status
  */
-require('dotenv').config();
-const { db } = require('./database/db');
 const crypto = require('node:crypto');
 const bcrypt = require('bcryptjs');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { startEphemeralServer } = initIsolatedTestDb({ copyExisting: false });
 
 (async () => {
+  const { db, baseUrl, close } = await startEphemeralServer();
   const assert = (cond, msg) => { 
     if (!cond) {
       console.error(`❌ FAILED: ${msg}`);
@@ -24,43 +26,44 @@ const bcrypt = require('bcryptjs');
     }
   };
   
+  try {
   console.log('--- Starting BusGo Phase 4 Security & Backend Verification Suite ---');
 
   // 1. Live Stats
-  const statsRes = await fetch('http://localhost:5000/api/stats');
+  const statsRes = await fetch(`${baseUrl}/api/stats`);
   const stats = await statsRes.json();
   console.log('1. Stats API:', stats.data);
   assert(stats.success && stats.data.citiesConnected >= 5, 'Stats API failed');
 
   // 2. Next bus dynamic departure
-  const nextBus = await (await fetch('http://localhost:5000/api/next-bus')).json();
+  const nextBus = await (await fetch(`${baseUrl}/api/next-bus`)).json();
   console.log('2. Next Bus:', `${nextBus.data.source_city} ➔ ${nextBus.data.destination_city} at ${nextBus.data.departure_time}`);
   assert(nextBus.success && nextBus.data.stops, 'Next Bus API failed');
 
   // 3. Stations Registry
-  const stations = await (await fetch('http://localhost:5000/api/stations')).json();
+  const stations = await (await fetch(`${baseUrl}/api/stations`)).json();
   console.log(`3. Stations API: Retrieved ${stations.data.length} canonical stations`);
   assert(stations.success && stations.data.length >= 7, 'Stations API failed');
 
   // 4. Routes
-  const routes = await (await fetch('http://localhost:5000/api/routes')).json();
+  const routes = await (await fetch(`${baseUrl}/api/routes`)).json();
   console.log(`4. Routes API: Retrieved ${routes.data.length} routes`);
   assert(routes.success && routes.data.length >= 5, 'Routes API failed');
 
   // 5. Detailed Route with Stops (GET /api/routes/:id)
-  const routeDetail = await (await fetch('http://localhost:5000/api/routes/1')).json();
+  const routeDetail = await (await fetch(`${baseUrl}/api/routes/1`)).json();
   console.log('5. Route 1 Details:', `${routeDetail.data.source_city} ➔ ${routeDetail.data.destination_city}, Stops: ${routeDetail.data.intermediate_stops.length}`);
   assert(routeDetail.success && routeDetail.data.intermediate_stops.length > 0, 'Route details API failed');
 
   // 6. Schedules Search
-  const travelDate = `2026-12-${String(10 + Math.floor(Math.random() * 18)).padStart(2, '0')}`;
-  const schedulesRes = await (await fetch(`http://localhost:5000/api/schedules?travel_date=${travelDate}`)).json();
+  const travelDate = `2027-06-${String(10 + Math.floor(Math.random() * 18)).padStart(2, '0')}`;
+  const schedulesRes = await (await fetch(`${baseUrl}/api/schedules?travel_date=${travelDate}`)).json();
   console.log(`6. Schedules Search: Found ${schedulesRes.count} schedules for date ${travelDate}`);
   assert(schedulesRes.success && schedulesRes.count > 0, 'Schedules API failed');
 
   // 7. Schedule Seat Map (GET /api/schedules/:id/seats)
   const schId = schedulesRes.data[0].schedule_id;
-  const seatsRes = await (await fetch(`http://localhost:5000/api/schedules/${schId}/seats?travel_date=${travelDate}`)).json();
+  const seatsRes = await (await fetch(`${baseUrl}/api/schedules/${schId}/seats?travel_date=${travelDate}`)).json();
   console.log('7. Schedule Seats API:', `Total: ${seatsRes.data.total_seats}, Available: ${seatsRes.data.available_seats_count}`);
   assert(seatsRes.success && seatsRes.data.total_seats > 0, 'Schedule seats API failed');
 
@@ -70,7 +73,7 @@ const bcrypt = require('bcryptjs');
   while (bookedSet.has(seatToBook)) seatToBook++;
 
   // 8. Booking Validation: Invalid Email Rejection (400)
-  const badEmailRes = await fetch('http://localhost:5000/api/bookings', {
+  const badEmailRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -87,7 +90,7 @@ const bcrypt = require('bcryptjs');
   assert(badEmailRes.status === 400 && !badEmailData.success, 'Validation should reject bad email');
 
   // 9. Booking Validation: Invalid Phone Rejection (400)
-  const badPhoneRes = await fetch('http://localhost:5000/api/bookings', {
+  const badPhoneRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -106,7 +109,7 @@ const bcrypt = require('bcryptjs');
   // 10. Valid Real Booking (POST /api/bookings)
   const testEmail = `rahul.test.${Date.now()}@busgo.cloud`;
   const testPhone = `98${Math.floor(10000000 + Math.random() * 90000000)}`;
-  const bookingRes = await (await fetch('http://localhost:5000/api/bookings', {
+  const bookingRes = await (await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -122,7 +125,7 @@ const bcrypt = require('bcryptjs');
   assert(bookingRes.success && bookingRes.booking.pnr.startsWith('PNR-'), 'Booking creation failed');
 
   // 11. Duplicate Booking Rejection (409 Conflict)
-  const dupBookingRes = await fetch('http://localhost:5000/api/bookings', {
+  const dupBookingRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -139,12 +142,12 @@ const bcrypt = require('bcryptjs');
   assert(dupBookingRes.status === 409 && !dupData.success, 'Duplicate seat booking was not prevented!');
 
   // 12. Retrieve Booking by PNR (GET /api/bookings/:pnr)
-  const getBooking = await (await fetch(`http://localhost:5000/api/bookings/${bookingRes.booking.pnr}`)).json();
+  const getBooking = await (await fetch(`${baseUrl}/api/bookings/${bookingRes.booking.pnr}`)).json();
   console.log('12. Booking Retrieved by PNR:', getBooking.booking.pnr, getBooking.booking.booking_status);
   assert(getBooking.success && getBooking.booking.pnr === bookingRes.booking.pnr, 'Get booking failed');
 
   // 13. Phase 4 Access Control: Unauthorized Cancellation Attempt (403 Forbidden)
-  const unauthCancelRes = await fetch(`http://localhost:5000/api/bookings/${bookingRes.booking.pnr}/cancel`, {
+  const unauthCancelRes = await fetch(`${baseUrl}/api/bookings/${bookingRes.booking.pnr}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: 'attacker@evil.com' })
@@ -155,7 +158,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ IDOR Access Control: Rejected unauthorized ticket cancellation without identity verification.');
 
   // 14. Authorized Booking Cancellation (POST /api/bookings/:pnr/cancel with owner email)
-  const authCancelRes = await (await fetch(`http://localhost:5000/api/bookings/${bookingRes.booking.pnr}/cancel`, {
+  const authCancelRes = await (await fetch(`${baseUrl}/api/bookings/${bookingRes.booking.pnr}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: testEmail })
@@ -164,12 +167,12 @@ const bcrypt = require('bcryptjs');
   assert(authCancelRes.success && authCancelRes.cancelled_booking.status === 'CANCELLED', 'Authorized cancellation failed');
 
   // Verify seat was freed up in seat inventory
-  const seatsAfterCancel = await (await fetch(`http://localhost:5000/api/schedules/${schId}/seats?travel_date=${travelDate}`)).json();
+  const seatsAfterCancel = await (await fetch(`${baseUrl}/api/schedules/${schId}/seats?travel_date=${travelDate}`)).json();
   assert(!seatsAfterCancel.data.booked_seats.includes(seatToBook), 'Cancelled seat was not released!');
   console.log('    ✓ Verified seat was immediately freed in seat inventory.');
 
   // 15. Phase 3 Re-booking of Cancelled Seat (Partial Unique Index verification)
-  const rebookRes = await (await fetch('http://localhost:5000/api/bookings', {
+  const rebookRes = await (await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -190,7 +193,7 @@ const bcrypt = require('bcryptjs');
   while (bookedSet.has(seatForRace) || seatForRace === seatToBook) seatForRace++;
 
   console.log(`16. Testing Concurrent Simultaneous Bookings for Seat ${seatForRace}...`);
-  const reqA = fetch('http://localhost:5000/api/bookings', {
+  const reqA = fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -202,7 +205,7 @@ const bcrypt = require('bcryptjs');
       phone: '9811223344'
     })
   });
-  const reqB = fetch('http://localhost:5000/api/bookings', {
+  const reqB = fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -222,7 +225,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ BEGIN IMMEDIATE safe transaction serialized simultaneous requests: zero double-booking.');
 
   // 17. User Profile Account (GET /api/users/:identifier)
-  const userAccount = await (await fetch(`http://localhost:5000/api/users/${encodeURIComponent(testEmail)}`)).json();
+  const userAccount = await (await fetch(`${baseUrl}/api/users/${encodeURIComponent(testEmail)}`)).json();
   console.log('17. User Profile API:', userAccount.user.email, `User ID: ${userAccount.user.user_id}`);
   assert(userAccount.success && userAccount.user.email.toLowerCase() === testEmail.toLowerCase(), 'User profile retrieval failed');
   assert(userAccount.user.password_hash === undefined, 'Security leak: password_hash exposed in user profile API!');
@@ -232,7 +235,7 @@ const bcrypt = require('bcryptjs');
   const authUserEmail = `secure.user.${Date.now()}@busgo.cloud`;
   const authUserPhone = `99${Math.floor(10000000 + Math.random() * 90000000)}`;
   const rawPassword = 'SuperSecretPassword@2026';
-  const registerRes = await (await fetch('http://localhost:5000/api/auth/register', {
+  const registerRes = await (await fetch(`${baseUrl}/api/auth/register`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -244,36 +247,29 @@ const bcrypt = require('bcryptjs');
     })
   })).json();
   console.log('18. Password Registration API:', registerRes.message);
-  assert(registerRes.success && registerRes.requires_verification && registerRes.user.password_hash === undefined, 'Auth registration failed');
+  assert(registerRes.success && registerRes.requires_verification === false && registerRes.user.password_hash === undefined, 'Auth registration failed');
 
   // Verify in raw database that password is stored as bcrypt hash and NOT plaintext
-  const rawUserDb = db.prepare('SELECT user_id, password_hash, is_verified, verification_token FROM users WHERE email = ?').all(authUserEmail)[0];
+  const rawUserDb = await db.get('SELECT user_id, password_hash, is_verified, verification_token FROM users WHERE email = ?', [authUserEmail]);
   console.log('    ✓ Raw Database password_hash:', rawUserDb.password_hash.slice(0, 29) + '...');
   assert(rawUserDb.password_hash.startsWith('$2a$10$') || rawUserDb.password_hash.startsWith('$2b$10$'), 'Password was NOT hashed with bcrypt!');
   assert(rawUserDb.password_hash !== rawPassword, 'Critical vulnerability: Password stored in plaintext!');
   assert(bcrypt.compareSync(rawPassword, rawUserDb.password_hash), 'Bcrypt hash failed to verify original password!');
-  assert(rawUserDb.is_verified === 0, 'New registration must be unverified');
+  assert(rawUserDb.is_verified === 1, 'New registration must be active (is_verified = 1)');
 
-  // Verify that login is blocked for unverified accounts
-  const unverifiedLoginAttempt = await fetch('http://localhost:5000/api/auth/login', {
+  // Verify email verification endpoint with a seeded single-use verification token
+  const testVerifToken = crypto.randomBytes(24).toString('hex');
+  await db.run('UPDATE users SET verification_token = ?, verification_token_expires_at = ? WHERE user_id = ?', [testVerifToken, new Date(Date.now() + 3600000).toISOString(), rawUserDb.user_id]);
+  const verifyEmailRes = await (await fetch(`${baseUrl}/api/auth/verify-email`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ email: authUserEmail, password: rawPassword })
-  });
-  assert(unverifiedLoginAttempt.status === 403, 'Unverified account login must be blocked with HTTP 403');
-  console.log('    ✓ Unverified account gate: Login blocked with HTTP 403 Forbidden.');
-
-  // Verify email using single-use verification token
-  const verifyEmailRes = await (await fetch('http://localhost:5000/api/auth/verify-email', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ token: rawUserDb.verification_token })
+    body: JSON.stringify({ token: testVerifToken })
   })).json();
   assert(verifyEmailRes.success && verifyEmailRes.user.is_verified === 1, 'Email verification failed');
-  console.log('    ✓ Email verification succeeded: Account activated.');
+  console.log('    ✓ Email verification endpoint succeeded: Account verified.');
 
   // 19. Phase 4 Login Authentication: Valid credentials
-  const loginRes = await (await fetch('http://localhost:5000/api/auth/login', {
+  const loginRes = await (await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -285,7 +281,7 @@ const bcrypt = require('bcryptjs');
   assert(loginRes.success && loginRes.token, 'Login failed with valid credentials');
 
   // 20. Phase 4 Login Authentication: Invalid credentials (401 Unauthorized)
-  const badLoginRes = await fetch('http://localhost:5000/api/auth/login', {
+  const badLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -298,14 +294,14 @@ const bcrypt = require('bcryptjs');
   assert(badLoginRes.status === 401 && !badLoginData.success, 'Invalid login was not rejected with 401!');
 
   // 21. Phase 4 Protected Session Profile (GET /api/auth/me)
-  const meRes = await (await fetch('http://localhost:5000/api/auth/me', {
+  const meRes = await (await fetch(`${baseUrl}/api/auth/me`, {
     headers: { 'Authorization': `Bearer ${loginRes.token}` }
   })).json();
   console.log('21. Authenticated Session (GET /api/auth/me):', meRes.user.email, `User ID: ${meRes.user.user_id}`);
   assert(meRes.success && meRes.user.email === authUserEmail, 'Authenticated session lookup failed');
 
   // 22. Phase 4 Session Rejection Without Token (401 Unauthorized)
-  const unauthMeRes = await fetch('http://localhost:5000/api/auth/me');
+  const unauthMeRes = await fetch(`${baseUrl}/api/auth/me`);
   assert(unauthMeRes.status === 401, 'Protected /api/auth/me allowed unauthenticated request!');
   console.log('    ✓ Verified protected endpoints reject requests lacking valid bearer session token.');
 
@@ -314,7 +310,7 @@ const bcrypt = require('bcryptjs');
   const passPhone = `97${Math.floor(10000000 + Math.random() * 90000000)}`;
   const rawSensitiveIdProof = 'AADHAAR-8941-5523-9912';
 
-  const passRes = await (await fetch('http://localhost:5000/api/passes/apply', {
+  const passRes = await (await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -330,7 +326,7 @@ const bcrypt = require('bcryptjs');
   assert(passRes.pass.id_proof_masked !== rawSensitiveIdProof, 'Sensitive ID proof returned unmasked!');
 
   // 24. Phase 4 AES-256-GCM Storage at Rest Verification
-  const passDbRow = db.prepare('SELECT id_proof_ref FROM bus_passes WHERE pass_number = ?').all(passRes.pass.pass_number)[0];
+  const passDbRow = await db.get('SELECT id_proof_ref FROM bus_passes WHERE pass_number = ?', [passRes.pass.pass_number]);
   console.log('24. Raw Database id_proof_ref at Rest:', passDbRow.id_proof_ref.slice(0, 36) + '...');
   assert(passDbRow.id_proof_ref.startsWith('enc:'), 'Sensitive ID proof is NOT encrypted at rest in SQLite database!');
   assert(passDbRow.id_proof_ref !== rawSensitiveIdProof, 'Critical vulnerability: Raw sensitive ID stored in plaintext!');
@@ -348,17 +344,17 @@ const bcrypt = require('bcryptjs');
   assert(recovered === rawSensitiveIdProof, 'AES-256-GCM decryption failed to recover original data!');
 
   // 25. Pass Retrieval Masked Verification (GET /api/passes/:passNumber)
-  const getPass = await (await fetch(`http://localhost:5000/api/passes/${passRes.pass.pass_number}`)).json();
+  const getPass = await (await fetch(`${baseUrl}/api/passes/${passRes.pass.pass_number}`)).json();
   console.log('25. Pass Query API (Public):', getPass.pass.pass_number, `Masked: ${getPass.pass.id_proof_ref}`);
   assert(getPass.pass.id_proof_ref.includes('****') && getPass.pass.id_proof_ref.endsWith('9912'), 'Sensitive ID was not masked on retrieval!');
 
   // 26. Pass Cryptographic Verification (GET /api/passes/verify/:token)
-  const verifyRes = await (await fetch(`http://localhost:5000/api/passes/verify/${passRes.pass.pass_number}`)).json();
+  const verifyRes = await (await fetch(`${baseUrl}/api/passes/verify/${passRes.pass.pass_number}`)).json();
   console.log('26. Cryptographic Pass Verification:', verifyRes.verification_status, `HMAC Valid: ${verifyRes.cryptographic_signature_valid}`);
   assert(verifyRes.success && verifyRes.cryptographic_signature_valid && verifyRes.verification_status === 'VERIFIED_VALID', 'Pass cryptographic verification failed');
 
   // 27. Instant Pass Renewal (POST /api/passes/:passNumber/renew)
-  const renewRes = await (await fetch(`http://localhost:5000/api/passes/${passRes.pass.pass_number}/renew`, {
+  const renewRes = await (await fetch(`${baseUrl}/api/passes/${passRes.pass.pass_number}/renew`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: passEmail, days: 30 })
@@ -367,12 +363,12 @@ const bcrypt = require('bcryptjs');
   assert(renewRes.success && renewRes.new_valid_until > passRes.pass.valid_until, 'Pass renewal failed');
 
   // 28. Phase 3 3NF Redundancy Metrics
-  const metrics = await (await fetch('http://localhost:5000/api/system/redundancy-metrics')).json();
+  const metrics = await (await fetch(`${baseUrl}/api/system/redundancy-metrics`)).json();
   console.log('28. 3NF Redundancy Metrics:', `Savings: ${metrics.redundancyReduction.byteSavingsPercentage}%`);
   assert(metrics.success && metrics.redundancyReduction.byteSavingsPercentage > 75, 'Redundancy metrics failed');
 
   // 29. Phase 3 Deduplication Audit Engine (GET /api/system/deduplication-audit)
-  const auditRes = await (await fetch('http://localhost:5000/api/system/deduplication-audit')).json();
+  const auditRes = await (await fetch(`${baseUrl}/api/system/deduplication-audit`)).json();
   console.log('29. Deduplication Audit Engine:', auditRes.audit_status, `Anomalies: ${auditRes.total_duplicate_anomalies_detected}`);
   assert(auditRes.success && auditRes.audit_status === 'ZERO_REDUNDANCY_VERIFIED' && auditRes.total_duplicate_anomalies_detected === 0, 'Deduplication audit detected anomalies!');
 
@@ -386,7 +382,7 @@ const bcrypt = require('bcryptjs');
   ];
 
   for (const p of sqliPayloads) {
-    const sqliRes = await (await fetch('http://localhost:5000/api/security/test-sqli', {
+    const sqliRes = await (await fetch(`${baseUrl}/api/security/test-sqli`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ test_payload: p })
@@ -397,15 +393,15 @@ const bcrypt = require('bcryptjs');
 
   // 31. Phase 4 SQL Injection on API Endpoints (Direct Attack Verification)
   // Attack against schedules endpoint
-  const sqliScheduleRes = await (await fetch("http://localhost:5000/api/schedules?source_id=1%20OR%201=1")).json();
+  const sqliScheduleRes = await (await fetch(`${baseUrl}/api/schedules?source_id=1%20OR%201=1`)).json();
   assert(sqliScheduleRes.success, 'Schedule endpoint crashed under SQLi string injection');
 
   // Attack against booking PNR endpoint
-  const sqliPnrRes = await fetch("http://localhost:5000/api/bookings/PNR-1' OR '1'='1");
+  const sqliPnrRes = await fetch(`${baseUrl}/api/bookings/PNR-1' OR '1'='1`);
   assert(sqliPnrRes.status === 404, 'SQLi PNR injection leaked records instead of 404!');
 
   // Attack against login endpoint
-  const sqliLoginRes = await fetch('http://localhost:5000/api/auth/login', {
+  const sqliLoginRes = await fetch(`${baseUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: "admin' OR '1'='1", password: "' OR '1'='1" })
@@ -414,12 +410,12 @@ const bcrypt = require('bcryptjs');
   console.log('31. Endpoint SQLi Immunity: Injections against schedules, PNRs, and login strictly neutralized.');
 
   // 32. Phase 4 Security Status Endpoint (GET /api/security/status)
-  const secStatusRes = await (await fetch('http://localhost:5000/api/security/status')).json();
+  const secStatusRes = await (await fetch(`${baseUrl}/api/security/status`)).json();
   console.log('32. Security Posture API:', secStatusRes.status, `Encrypted Records: ${secStatusRes.protections.sensitive_data_encryption.encrypted_records_at_rest}`);
   assert(secStatusRes.success && secStatusRes.status === 'HARDENED_AND_VERIFIED', 'Security posture endpoint verification failed');
 
   // 33. AI Chatbot live DB Query
-  const aiRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const aiRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'When is the next bus from Pune to Mumbai?' })
@@ -433,7 +429,7 @@ const bcrypt = require('bcryptjs');
   console.log('\n--- Running Phase 5: Real Bus Booking System Verification ---');
 
   // 34. Server-Side Fare Validation Test (Tampered Fare Rejection)
-  const fareTamperRes = await fetch('http://localhost:5000/api/bookings', {
+  const fareTamperRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -453,7 +449,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ Server-side fare validation: Rejected malicious client price tampering.');
 
   // 35. Passenger Validation Tests (Short name, Past date, Exceeding seat capacity)
-  const shortNameRes = await fetch('http://localhost:5000/api/bookings', {
+  const shortNameRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -467,7 +463,7 @@ const bcrypt = require('bcryptjs');
   });
   assert(shortNameRes.status === 400, 'Server should reject single-character passenger name');
 
-  const pastDateRes = await fetch('http://localhost:5000/api/bookings', {
+  const pastDateRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -481,7 +477,7 @@ const bcrypt = require('bcryptjs');
   });
   assert(pastDateRes.status === 400, 'Server should reject past travel date');
 
-  const excessSeatRes = await fetch('http://localhost:5000/api/bookings', {
+  const excessSeatRes = await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -497,8 +493,8 @@ const bcrypt = require('bcryptjs');
   console.log('35. Passenger Details Validation: All invalid names, past dates, and invalid seats rejected with HTTP 400.');
 
   // 36. Real Seat Inventory State Transition
-  const phase5Date = `2026-12-${String(20 + Math.floor(Math.random() * 8)).padStart(2, '0')}`;
-  const seatCheckBefore = await (await fetch(`http://localhost:5000/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
+  const phase5Date = `2027-07-${String(20 + Math.floor(Math.random() * 8)).padStart(2, '0')}`;
+  const seatCheckBefore = await (await fetch(`${baseUrl}/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
   const initialAvailable = seatCheckBefore.data.available_seats_count;
 
   // Find an available seat dynamically
@@ -509,7 +505,7 @@ const bcrypt = require('bcryptjs');
   // Book seat with legitimate fare
   const legitEmail = `passenger.p5.${Date.now()}@busgo.cloud`;
   const legitPhone = `98${Math.floor(10000000 + Math.random() * 90000000)}`;
-  const legitBookingRes = await (await fetch('http://localhost:5000/api/bookings', {
+  const legitBookingRes = await (await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -527,31 +523,31 @@ const bcrypt = require('bcryptjs');
   console.log('36. Valid Real Booking Created:', bookedPnr, `Seat ${p5SeatToBook} on ${phase5Date}`);
 
   // Verify seat count decremented in real DB
-  const seatCheckAfter = await (await fetch(`http://localhost:5000/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
+  const seatCheckAfter = await (await fetch(`${baseUrl}/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
   assert(seatCheckAfter.data.available_seats_count === initialAvailable - 1, 'Seat count was not decremented correctly!');
   assert(seatCheckAfter.data.booked_seats.includes(p5SeatToBook), `Seat ${p5SeatToBook} not reflected as booked!`);
   console.log(`    ✓ Seat inventory transition: Available decreased from ${initialAvailable} to ${seatCheckAfter.data.available_seats_count}.`);
 
   // 37. Unified Booking Search API (/api/bookings/search?q=...)
   // Search by PNR
-  const searchByPnr = await (await fetch(`http://localhost:5000/api/bookings/search?q=${bookedPnr}`)).json();
+  const searchByPnr = await (await fetch(`${baseUrl}/api/bookings/search?q=${bookedPnr}`)).json();
   assert(searchByPnr.success && searchByPnr.count === 1 && searchByPnr.bookings[0].pnr === bookedPnr, 'Search by PNR failed');
 
   // Search by Email
-  const searchByEmail = await (await fetch(`http://localhost:5000/api/bookings/search?q=${encodeURIComponent(legitEmail)}`)).json();
+  const searchByEmail = await (await fetch(`${baseUrl}/api/bookings/search?q=${encodeURIComponent(legitEmail)}`)).json();
   assert(searchByEmail.success && searchByEmail.count === 1 && searchByEmail.bookings[0].pnr === bookedPnr, 'Search by email failed');
 
   // Search by Phone
-  const searchByPhone = await (await fetch(`http://localhost:5000/api/bookings/search?q=${legitPhone}`)).json();
+  const searchByPhone = await (await fetch(`${baseUrl}/api/bookings/search?q=${legitPhone}`)).json();
   assert(searchByPhone.success && searchByPhone.count === 1 && searchByPhone.bookings[0].pnr === bookedPnr, 'Search by phone failed');
 
   // Search non-existent
-  const searchEmpty = await (await fetch('http://localhost:5000/api/bookings/search?q=NONEXISTENT_999999')).json();
+  const searchEmpty = await (await fetch(`${baseUrl}/api/bookings/search?q=NONEXISTENT_999999`)).json();
   assert(searchEmpty.success && searchEmpty.count === 0 && searchEmpty.bookings.length === 0, 'Non-existent search should return empty');
   console.log('37. Unified Booking Search API: Verified retrieval by PNR, Email, Phone, and verified clean empty state.');
 
   // 38. Booking Cancellation & Immediate Seat Release
-  const cancelRes = await (await fetch(`http://localhost:5000/api/bookings/${bookedPnr}/cancel`, {
+  const cancelRes = await (await fetch(`${baseUrl}/api/bookings/${bookedPnr}/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: legitEmail })
@@ -559,13 +555,13 @@ const bcrypt = require('bcryptjs');
   assert(cancelRes.success && cancelRes.cancelled_booking.status === 'CANCELLED', 'Cancellation failed');
 
   // Verify seat was immediately released in DB
-  const seatCheckAfterCancel = await (await fetch(`http://localhost:5000/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
+  const seatCheckAfterCancel = await (await fetch(`${baseUrl}/api/schedules/1/seats?travel_date=${phase5Date}`)).json();
   assert(!seatCheckAfterCancel.data.booked_seats.includes(p5SeatToBook), `Seat ${p5SeatToBook} should be released after cancellation`);
   assert(seatCheckAfterCancel.data.available_seats_count === initialAvailable, 'Available seat count should be fully restored');
 
   // Re-book released seat to prove lifecycle
   let poojaEmail = `pooja.${Date.now()}@busgo.cloud`;
-  const rebookSeat5 = await (await fetch('http://localhost:5000/api/bookings', {
+  const rebookSeat5 = await (await fetch(`${baseUrl}/api/bookings`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -582,7 +578,7 @@ const bcrypt = require('bcryptjs');
   console.log(`38. Seat Release & Re-booking: Verified seat ${p5SeatToBook} was immediately freed and successfully booked by another passenger.`);
 
   // 39. Zero Fake Schedules / Clean Empty State API
-  const nonExistentRouteRes = await (await fetch('http://localhost:5000/api/schedules?source_id=999&destination_id=888')).json();
+  const nonExistentRouteRes = await (await fetch(`${baseUrl}/api/schedules?source_id=999&destination_id=888`)).json();
   assert(nonExistentRouteRes.success && nonExistentRouteRes.count === 0 && nonExistentRouteRes.data.length === 0, 'Non-existent route should return 0 schedules');
   console.log('39. Clean Empty State: Verified non-existent route returns 0 fabricated schedules.');
 
@@ -596,7 +592,7 @@ const bcrypt = require('bcryptjs');
   console.log('\n--- Running Phase 6: Cloud-Based Bus Pass System Verification ---');
 
   // 41. Pass Applicant Validation Tests (Invalid name, invalid ID proof, past date, invalid plan)
-  const badPassNameRes = await fetch('http://localhost:5000/api/passes/apply', {
+  const badPassNameRes = await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -609,7 +605,7 @@ const bcrypt = require('bcryptjs');
   });
   assert(badPassNameRes.status === 400, 'Server should reject single-character applicant name');
 
-  const badPassIdRes = await fetch('http://localhost:5000/api/passes/apply', {
+  const badPassIdRes = await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -622,7 +618,7 @@ const bcrypt = require('bcryptjs');
   });
   assert(badPassIdRes.status === 400, 'Server should reject short ID proof (< 4 chars)');
 
-  const pastPassDateRes = await fetch('http://localhost:5000/api/passes/apply', {
+  const pastPassDateRes = await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -636,7 +632,7 @@ const bcrypt = require('bcryptjs');
   });
   assert(pastPassDateRes.status === 400, 'Server should reject past activation date');
 
-  const invalidPassPlanRes = await fetch('http://localhost:5000/api/passes/apply', {
+  const invalidPassPlanRes = await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -655,7 +651,7 @@ const bcrypt = require('bcryptjs');
   const p6Phone = `98${Math.floor(10000000 + Math.random() * 90000000)}`;
   const rawIdProof = 'AADHAAR-9988-7766-5544';
 
-  const applyPassRes = await (await fetch('http://localhost:5000/api/passes/apply', {
+  const applyPassRes = await (await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -674,12 +670,12 @@ const bcrypt = require('bcryptjs');
   assert(applyPassRes.pass.id_proof_masked.endsWith('5544'), 'ID proof should be masked in API output');
 
   // Verify at rest AES-256-GCM encryption in SQLite DB
-  const rawDbPass = db.prepare('SELECT id_proof_ref, verification_hash FROM bus_passes WHERE pass_number = ?').all(createdPassNumber)[0];
+  const rawDbPass = await db.get('SELECT id_proof_ref, verification_hash FROM bus_passes WHERE pass_number = ?', [createdPassNumber]);
   assert(rawDbPass.id_proof_ref.startsWith('enc:'), 'ID proof must be encrypted with AES-256-GCM at rest');
   console.log('    ✓ Verified AES-256-GCM authenticated encryption at rest and masked API output.');
 
   // 43. Duplicate Active Pass Prevention (Phase 3 & 6 Redundancy Guard)
-  const dupPassRes = await fetch('http://localhost:5000/api/passes/apply', {
+  const dupPassRes = await fetch(`${baseUrl}/api/passes/apply`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -696,27 +692,27 @@ const bcrypt = require('bcryptjs');
 
   // 44. Unified Pass Search API (GET /api/passes/search?q=...)
   // Search by Pass Number
-  const searchPassByNum = await (await fetch(`http://localhost:5000/api/passes/search?q=${createdPassNumber}`)).json();
+  const searchPassByNum = await (await fetch(`${baseUrl}/api/passes/search?q=${createdPassNumber}`)).json();
   assert(searchPassByNum.success && searchPassByNum.count === 1 && searchPassByNum.passes[0].pass_number === createdPassNumber, 'Search by pass number failed');
 
   // Search by Email
-  const searchPassByEmail = await (await fetch(`http://localhost:5000/api/passes/search?q=${encodeURIComponent(p6Email)}`)).json();
+  const searchPassByEmail = await (await fetch(`${baseUrl}/api/passes/search?q=${encodeURIComponent(p6Email)}`)).json();
   assert(searchPassByEmail.success && searchPassByEmail.count === 1 && searchPassByEmail.passes[0].pass_number === createdPassNumber, 'Search pass by email failed');
 
   // Search non-existent
-  const searchPassEmpty = await (await fetch('http://localhost:5000/api/passes/search?q=BP-NONEXISTENT')).json();
+  const searchPassEmpty = await (await fetch(`${baseUrl}/api/passes/search?q=BP-NONEXISTENT`)).json();
   assert(searchPassEmpty.success && searchPassEmpty.count === 0 && searchPassEmpty.passes.length === 0, 'Non-existent pass search should return empty');
   console.log('44. Unified Pass Search API: Verified retrieval by Pass Number, Email, and clean empty state.');
 
   // 45. Pass Verification with HMAC-SHA256 Cryptographic Integrity
-  const verifyPassRes = await (await fetch(`http://localhost:5000/api/passes/verify/${createdPassNumber}`)).json();
+  const verifyPassRes = await (await fetch(`${baseUrl}/api/passes/verify/${createdPassNumber}`)).json();
   console.log('45. Pass Verification API:', verifyPassRes.verification_status, `Signature Valid: ${verifyPassRes.cryptographic_signature_valid}`);
   assert(verifyPassRes.success && verifyPassRes.verification_status === 'VERIFIED_VALID', 'Pass verification should return VERIFIED_VALID');
   assert(verifyPassRes.cryptographic_signature_valid === true, 'HMAC signature must be valid');
 
   // 46. Access-Controlled Pass Renewal & Date Calculation
   // Unauthorized renewal attempt (Attacker email)
-  const unauthRenewRes = await fetch(`http://localhost:5000/api/passes/${createdPassNumber}/renew`, {
+  const unauthRenewRes = await fetch(`${baseUrl}/api/passes/${createdPassNumber}/renew`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: 'attacker@evil.com', days: 30 })
@@ -726,7 +722,7 @@ const bcrypt = require('bcryptjs');
   assert(unauthRenewRes.status === 403 && !unauthRenewData.success, 'Access control failed to block unauthorized pass renewal!');
 
   // Invalid duration rejection (< 1 or > 180 days)
-  const invalidDaysRes = await fetch(`http://localhost:5000/api/passes/${createdPassNumber}/renew`, {
+  const invalidDaysRes = await fetch(`${baseUrl}/api/passes/${createdPassNumber}/renew`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: p6Email, days: -10 })
@@ -734,7 +730,7 @@ const bcrypt = require('bcryptjs');
   assert(invalidDaysRes.status === 400, 'Server should reject negative renewal days');
 
   // Authorized renewal with cardholder email
-  const authRenewRes = await (await fetch(`http://localhost:5000/api/passes/${createdPassNumber}/renew`, {
+  const authRenewRes = await (await fetch(`${baseUrl}/api/passes/${createdPassNumber}/renew`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ email: p6Email, days: 30 })
@@ -743,20 +739,20 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ Authorized renewal succeeded:', authRenewRes.message, `New Expiry: ${authRenewRes.new_valid_until}`);
 
   // Re-verify that HMAC signature is valid after renewal
-  const verifyAfterRenew = await (await fetch(`http://localhost:5000/api/passes/verify/${createdPassNumber}`)).json();
+  const verifyAfterRenew = await (await fetch(`${baseUrl}/api/passes/verify/${createdPassNumber}`)).json();
   assert(verifyAfterRenew.verification_status === 'VERIFIED_VALID' && verifyAfterRenew.cryptographic_signature_valid, 'Renewed pass should have valid updated HMAC signature');
 
   // 47. Cryptographic Tamper Detection Verification
   // Intentionally tamper with the validity date in the database without updating the HMAC signature
-  db.prepare("UPDATE bus_passes SET valid_until = '2099-12-31' WHERE pass_number = ?").run(createdPassNumber);
-  const tamperedCheck = await (await fetch(`http://localhost:5000/api/passes/verify/${createdPassNumber}`)).json();
+  await db.run("UPDATE bus_passes SET valid_until = '2099-12-31' WHERE pass_number = ?", [createdPassNumber]);
+  const tamperedCheck = await (await fetch(`${baseUrl}/api/passes/verify/${createdPassNumber}`)).json();
   console.log('47. Tamper Detection Test:', tamperedCheck.verification_status, `Signature Valid: ${tamperedCheck.cryptographic_signature_valid}`);
   assert(tamperedCheck.verification_status === 'TAMPERED', 'System failed to detect tampered database record!');
   assert(tamperedCheck.cryptographic_signature_valid === false, 'Tampered record should fail signature verification');
   console.log('    ✓ Cryptographic Tamper Detection: Successfully flagged illicit database modification.');
 
   // Restore legitimate state
-  db.prepare("UPDATE bus_passes SET valid_until = ?, verification_hash = ? WHERE pass_number = ?").run(authRenewRes.new_valid_until, authRenewRes.verification_hash, createdPassNumber);
+  await db.run("UPDATE bus_passes SET valid_until = ?, verification_hash = ? WHERE pass_number = ?", [authRenewRes.new_valid_until, authRenewRes.verification_hash, createdPassNumber]);
 
   // =========================================================================
   // PHASE 7: AI CHATBOT INTEGRATION VERIFICATION SUITE
@@ -764,7 +760,7 @@ const bcrypt = require('bcryptjs');
   console.log('\n--- Running Phase 7: AI Chatbot Integration Verification ---');
 
   // 48. Input Validation & Boundaries (Empty string, missing body, oversized query)
-  const emptyChatRes = await fetch('http://localhost:5000/api/chatbot/query', {
+  const emptyChatRes = await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: '   ' })
@@ -773,7 +769,7 @@ const bcrypt = require('bcryptjs');
   console.log('48. Chatbot Validation Test (Empty Query - HTTP 400):', emptyChatData.error);
   assert(emptyChatRes.status === 400 && !emptyChatData.success, 'Chatbot allowed empty query string!');
 
-  const oversizedChatRes = await fetch('http://localhost:5000/api/chatbot/query', {
+  const oversizedChatRes = await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'a'.repeat(501) })
@@ -783,7 +779,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ Server-side input validation: Rejected empty and oversized chat queries.');
 
   // 49. Route & Schedule Grounded Database Query
-  const routeChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const routeChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'When is the next bus from Pune to Mumbai?' })
@@ -794,7 +790,7 @@ const bcrypt = require('bcryptjs');
   assert(routeChatRes.reply.includes('₹'), 'Route reply did not contain official fare information');
 
   // 50. Live Seat Inventory & Availability Grounded Query
-  const seatChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const seatChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'How many seats are available on Mumbai to Pune for 2026-12-24?' })
@@ -804,7 +800,7 @@ const bcrypt = require('bcryptjs');
   assert(seatChatRes.reply.includes('seats available') && seatChatRes.reply.includes('reserved'), 'Chatbot failed to calculate real database seat availability!');
 
   // 51. Bus Pass Plans, Pricing & Concessions Query
-  const passInfoChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const passInfoChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'What are the student bus pass discounts and pass options?' })
@@ -814,7 +810,7 @@ const bcrypt = require('bcryptjs');
   assert(passInfoChatRes.reply.includes('Student Commuter Pass') && passInfoChatRes.reply.includes('50%') && passInfoChatRes.reply.includes('AES-256'), 'Pass info missing key verified plan details');
 
   // 52. Unauthorized PNR Inquiry (Anti-IDOR / Passenger Privacy Protection)
-  const unauthPnrChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const unauthPnrChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: `Check status of booking ${rebookSeat5.booking.pnr}` })
@@ -826,7 +822,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ Anti-IDOR Defense: Chatbot strictly protected passenger identity and contact details.');
 
   // 53. Authorized PNR Inquiry (With Cardholder / Passenger Email)
-  const authPnrChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const authPnrChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ 
@@ -839,7 +835,7 @@ const bcrypt = require('bcryptjs');
   assert(authPnrChatRes.reply.includes('Pooja Patil'), 'Authorized PNR inquiry should disclose passenger name to verified holder');
 
   // 54. Unauthorized Pass Inquiry (Cardholder Identity Protection)
-  const unauthPassChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const unauthPassChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: `Verify pass ${createdPassNumber}` })
@@ -851,7 +847,7 @@ const bcrypt = require('bcryptjs');
   console.log('    ✓ Cardholder Privacy Protection: Masked identity while verifying HMAC cryptographic integrity.');
 
   // 55. AI Multi-Provider Architecture & Technical Explanations
-  const archChatRes = await (await fetch('http://localhost:5000/api/chatbot/query', {
+  const archChatRes = await (await fetch(`${baseUrl}/api/chatbot/query`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ message: 'Explain how 3NF data redundancy removal works in BusGo' })
@@ -863,4 +859,7 @@ const bcrypt = require('bcryptjs');
   console.log('\n=================================================================================');
   console.log('🎉 ALL 55 BUSGO VERIFICATION TESTS (PHASES 1–7) PASSED WITH 100% SUCCESS!');
   console.log('=================================================================================');
+  } finally {
+    await close();
+  }
 })();

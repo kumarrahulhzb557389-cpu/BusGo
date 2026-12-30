@@ -14,10 +14,11 @@
  * 6. Audit Logging & Non-Destructive Integrity (users and database tables completely preserved).
  */
 
-const { app } = require('./server');
-const { db } = require('./database/db');
 const { PassThrough } = require('stream');
 const http = require('http');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { app, db, ensureDbReady } = initIsolatedTestDb({ copyExisting: true });
 
 function dispatch(appInstance, options) {
   return new Promise((resolve, reject) => {
@@ -90,7 +91,8 @@ async function runSecurityAudit() {
   }
 
   try {
-    const initialUserCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
+    await ensureDbReady();
+    const initialUserCount = (await db.get('SELECT COUNT(*) as count FROM users')).count;
     console.log(`[PRE-CHECK] Baseline verified active users in database: ${initialUserCount}\n`);
 
     // ========================================================================
@@ -245,21 +247,21 @@ async function runSecurityAudit() {
     console.log('\n--- SECTION 6: Database Integrity & Audit Verification ---');
 
     // Verify users table exists and row count is not reduced
-    const finalUserCount = db.prepare('SELECT COUNT(*) as count FROM users').get().count;
+    const finalUserCount = (await db.get('SELECT COUNT(*) as count FROM users')).count;
     assert(finalUserCount >= initialUserCount, `Users table intact: ${finalUserCount} users present (initial: ${initialUserCount})`);
 
     // Verify all core tables remain intact
     const tables = ['users', 'bookings', 'booking_passengers', 'routes', 'stations', 'schedules', 'bus_passes', 'audit_logs'];
     for (const tbl of tables) {
-      const checkTbl = db.prepare(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`).get(tbl);
+      const checkTbl = await db.get(`SELECT name FROM sqlite_master WHERE type='table' AND name=?`, [tbl]);
       assert(Boolean(checkTbl), `Table [${tbl}] exists and was NOT dropped or damaged`);
     }
 
     // Verify security events were recorded in audit_logs
-    const auditCount = db.prepare("SELECT COUNT(*) as count FROM audit_logs WHERE event_type = 'SQLI_VERIFICATION_TEST'").get().count;
+    const auditCount = (await db.get("SELECT COUNT(*) as count FROM audit_logs WHERE event_type = 'SQLI_VERIFICATION_TEST'")).count;
     assert(auditCount >= requiredPayloads.length, `Security audit log recorded ${auditCount} SQLi test events`);
 
-    const blockedCount = db.prepare("SELECT COUNT(*) as count FROM audit_logs WHERE is_sqli_blocked = 1").get().count;
+    const blockedCount = (await db.get("SELECT COUNT(*) as count FROM audit_logs WHERE is_sqli_blocked = 1")).count;
     assert(blockedCount > 0, `Audit log tracks ${blockedCount} neutralized malicious SQL injection patterns`);
 
     // Public security status endpoint
@@ -276,6 +278,7 @@ async function runSecurityAudit() {
     console.error('[FATAL ERROR IN SECURITY SUITE]', err);
     failed++;
   } finally {
+    await db.close();
     process.exit(failed > 0 ? 1 : 0);
   }
 }

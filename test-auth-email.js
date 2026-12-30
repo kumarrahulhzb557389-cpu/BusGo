@@ -15,12 +15,13 @@
  * 11. Existing application features (stations, routes, schedules, multi-seat booking, passes, chatbot) remain operational.
  */
 
-const { app } = require('./server');
-const { db } = require('./database/db');
 const bcrypt = require('bcryptjs');
 const { PassThrough } = require('stream');
 const http = require('http');
 const fs = require('fs');
+const { initIsolatedTestDb } = require('./test-helper');
+
+const { app, db, ensureDbReady } = initIsolatedTestDb({ copyExisting: false });
 
 function dispatch(appInstance, options) {
   return new Promise((resolve, reject) => {
@@ -93,6 +94,7 @@ async function runAuthVerification() {
   }
 
   try {
+    await ensureDbReady();
     const timestamp = Date.now();
     const testEmail = `instant.traveler.${timestamp}@busgo.cloud`;
     const testPassword = 'Password@2026!';
@@ -119,7 +121,7 @@ async function runAuthVerification() {
     assert(signupRes.body.user && signupRes.body.user.is_verified === 1, 'Newly registered user is_verified = 1');
 
     // Verify user in SQLite database
-    const dbUser = db.prepare('SELECT user_id, name, email, phone, password_hash, is_verified FROM users WHERE LOWER(email) = ?').get(testEmail);
+    const dbUser = await db.get('SELECT user_id, name, email, phone, password_hash, is_verified FROM users WHERE LOWER(email) = ?', [testEmail]);
     assert(Boolean(dbUser), 'User record persisted in SQLite users table');
     assert(dbUser && dbUser.is_verified === 1, 'User record in DB is immediately active (is_verified = 1)');
 
@@ -156,8 +158,8 @@ async function runAuthVerification() {
     const unverifiedLegacyEmail = `legacy.unverified.${Date.now()}@busgo.cloud`;
     const legacyPass = 'LegacyPassword@123';
     const legacyHash = bcrypt.hashSync(legacyPass, 10);
-    db.prepare("INSERT INTO users (name, email, phone, password_hash, is_verified, role) VALUES (?, ?, ?, ?, 0, 'passenger')")
-      .run('Legacy Unverified User', unverifiedLegacyEmail, '98' + String(Date.now()).slice(-8), legacyHash);
+    await db.run("INSERT INTO users (name, email, phone, password_hash, is_verified, role) VALUES (?, ?, ?, ?, 0, 'passenger')",
+      ['Legacy Unverified User', unverifiedLegacyEmail, '98' + String(Date.now()).slice(-8), legacyHash]);
 
     const legacyLoginRes = await dispatch(app, {
       method: 'POST',
@@ -173,7 +175,7 @@ async function runAuthVerification() {
     assert(!JSON.stringify(legacyLoginRes.body).includes('Your account is unverified'), 'Unverified warning message NOT returned');
 
     // Verify DB updated to active
-    const dbLegacyUser = db.prepare('SELECT is_verified FROM users WHERE LOWER(email) = ?').get(unverifiedLegacyEmail);
+    const dbLegacyUser = await db.get('SELECT is_verified FROM users WHERE LOWER(email) = ?', [unverifiedLegacyEmail]);
     assert(dbLegacyUser && dbLegacyUser.is_verified === 1, 'Legacy unverified user automatically activated in DB upon login');
 
     // ------------------------------------------------------------------------
@@ -235,7 +237,7 @@ async function runAuthVerification() {
     assert(forgotRes.body.success === true, 'Forgot password response indicates success');
 
     // Check reset token was created in DB
-    const userWithReset = db.prepare('SELECT reset_token FROM users WHERE LOWER(email) = ?').get(testEmail);
+    const userWithReset = await db.get('SELECT reset_token FROM users WHERE LOWER(email) = ?', [testEmail]);
     assert(Boolean(userWithReset && userWithReset.reset_token), 'Password reset token generated in database');
 
     // Reset password using token
@@ -315,6 +317,7 @@ async function runAuthVerification() {
     console.error('[FATAL ERROR IN TEST SUITE]', err);
     failed++;
   } finally {
+    await db.close();
     process.exit(failed > 0 ? 1 : 0);
   }
 }

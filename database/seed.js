@@ -1,127 +1,137 @@
 const { db } = require('./db');
 
-function seedDatabase() {
-  // Check if stations already exist
-  const existingStations = db.prepare('SELECT COUNT(*) as count FROM stations').all();
-  if (existingStations[0].count > 0) {
-    console.log('Database already has transit stations and routes seeded.');
+async function seedDatabase() {
+  await db.initSchema();
+
+  const existingStations = await db.get('SELECT COUNT(*) AS count FROM stations');
+  if (existingStations && existingStations.count > 0) {
     return;
   }
 
   console.log('Seeding canonical transit stations, routes, buses, and operational schedules...');
 
-  // 1. Canonical Station Registry (Deduplicated transit hubs)
-  const insertStation = db.prepare(`
-    INSERT INTO stations (code, city, station_name, state)
-    VALUES (?, ?, ?, ?)
-  `);
+  await db.transaction(async (tx) => {
+    const stations = [
+      ['PUN-SWG', 'Pune', 'Swargate Central Bus Station', 'Maharashtra'],
+      ['PUN-SHV', 'Pune', 'Shivajinagar Transit Hub', 'Maharashtra'],
+      ['BOM-DDR', 'Mumbai', 'Dadar Central Station', 'Maharashtra'],
+      ['BOM-BOR', 'Mumbai', 'Borivali East Transit Terminal', 'Maharashtra'],
+      ['LNV-CTR', 'Lonavala', 'Lonavala Expressway Bus Stop', 'Maharashtra'],
+      ['THN-THN', 'Thane', 'Teen Hath Naka Bus Depot', 'Maharashtra'],
+      ['NSK-CBS', 'Nashik', 'CBS Old Bus Stand', 'Maharashtra'],
+      ['STR-CBS', 'Satara', 'Satara Central Bus Station', 'Maharashtra'],
+      ['KOP-CBS', 'Kolhapur', 'Central Bus Stand (CBS)', 'Maharashtra']
+    ];
 
-  const stations = [
-    ['PUN-SWG', 'Pune', 'Swargate Central Bus Station', 'Maharashtra'],
-    ['PUN-SHV', 'Pune', 'Shivajinagar Transit Hub', 'Maharashtra'],
-    ['BOM-DDR', 'Mumbai', 'Dadar Central Station', 'Maharashtra'],
-    ['BOM-BOR', 'Mumbai', 'Borivali East Transit Terminal', 'Maharashtra'],
-    ['LNV-CTR', 'Lonavala', 'Lonavala Expressway Bus Stop', 'Maharashtra'],
-    ['THN-THN', 'Thane', 'Teen Hath Naka Bus Depot', 'Maharashtra'],
-    ['NSK-CBS', 'Nashik', 'CBS Old Bus Stand', 'Maharashtra'],
-    ['STR-CBS', 'Satara', 'Satara Central Bus Station', 'Maharashtra'],
-    ['KOP-CBS', 'Kolhapur', 'Central Bus Stand (CBS)', 'Maharashtra']
-  ];
+    for (const s of stations) {
+      await tx.run(
+        'INSERT INTO stations (code, city, station_name, state) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        s
+      );
+    }
 
-  for (const s of stations) {
-    insertStation.run(s[0], s[1], s[2], s[3]);
-  }
+    const buses = [
+      ['MH-12-BG-1001', 'BusGo Electric Express', 'Electric AC Seater', 42, 1, 1],
+      ['MH-01-BG-2045', 'BusGo Royal Sleeper', 'Luxury Multi-Axle AC Sleeper', 36, 1, 1],
+      ['MH-14-BG-3088', 'BusGo InterCity Volvo', 'Executive AC Seater', 45, 1, 1],
+      ['MH-15-BG-4102', 'BusGo EcoTrans', 'Air-Suspension Express', 48, 1, 0]
+    ];
 
-  // 2. Buses Fleet
-  const insertBus = db.prepare(`
-    INSERT INTO buses (bus_number, operator_name, bus_type, total_seats, has_ac, has_wifi)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
+    for (const b of buses) {
+      await tx.run(
+        'INSERT INTO buses (bus_number, operator_name, bus_type, total_seats, has_ac, has_wifi) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        b
+      );
+    }
 
-  const buses = [
-    ['MH-12-BG-1001', 'BusGo Electric Express', 'Electric AC Seater', 42, 1, 1],
-    ['MH-01-BG-2045', 'BusGo Royal Sleeper', 'Luxury Multi-Axle AC Sleeper', 36, 1, 1],
-    ['MH-14-BG-3088', 'BusGo InterCity Volvo', 'Executive AC Seater', 45, 1, 1],
-    ['MH-15-BG-4102', 'BusGo EcoTrans', 'Air-Suspension Express', 48, 1, 0]
-  ];
+    const getStationId = async (code) => {
+      const row = await tx.get('SELECT station_id FROM stations WHERE code = ?', [code]);
+      return row.station_id;
+    };
 
-  for (const b of buses) {
-    insertBus.run(b[0], b[1], b[2], b[3], b[4], b[5]);
-  }
+    const getBusId = async (busNumber) => {
+      const row = await tx.get('SELECT bus_id FROM buses WHERE bus_number = ?', [busNumber]);
+      return row.bus_id;
+    };
 
-  // Fetch station IDs
-  const getStationId = (code) => {
-    const row = db.prepare('SELECT station_id FROM stations WHERE code = ?').all(code);
-    return row[0].station_id;
-  };
+    const punSwg = await getStationId('PUN-SWG');
+    const punShv = await getStationId('PUN-SHV');
+    const bomDdr = await getStationId('BOM-DDR');
+    const bomBor = await getStationId('BOM-BOR');
+    const lnvCtr = await getStationId('LNV-CTR');
+    const thnThn = await getStationId('THN-THN');
+    const nskCbs = await getStationId('NSK-CBS');
+    const strCbs = await getStationId('STR-CBS');
+    const kopCbs = await getStationId('KOP-CBS');
 
-  const punSwg = getStationId('PUN-SWG');
-  const punShv = getStationId('PUN-SHV');
-  const bomDdr = getStationId('BOM-DDR');
-  const bomBor = getStationId('BOM-BOR');
-  const lnvCtr = getStationId('LNV-CTR');
-  const thnThn = getStationId('THN-THN');
-  const nskCbs = getStationId('NSK-CBS');
-  const strCbs = getStationId('STR-CBS');
-  const kopCbs = getStationId('KOP-CBS');
+    const bus1 = await getBusId('MH-12-BG-1001');
+    const bus2 = await getBusId('MH-01-BG-2045');
+    const bus3 = await getBusId('MH-14-BG-3088');
+    const bus4 = await getBusId('MH-15-BG-4102');
 
-  // 3. Operational Routes
-  const insertRoute = db.prepare(`
-    INSERT INTO routes (source_station_id, destination_station_id, distance_km, est_minutes)
-    VALUES (?, ?, ?, ?)
-  `);
+    const routeDefs = [
+      [punSwg, bomDdr, 150.0, 210],
+      [bomDdr, punSwg, 150.0, 210],
+      [punShv, bomBor, 175.0, 240],
+      [bomDdr, nskCbs, 165.0, 230],
+      [punSwg, kopCbs, 235.0, 300]
+    ];
 
-  // Pune Swargate -> Mumbai Dadar (150 km, 210 min)
-  insertRoute.run(punSwg, bomDdr, 150.0, 210);
-  // Mumbai Dadar -> Pune Swargate (150 km, 210 min)
-  insertRoute.run(bomDdr, punSwg, 150.0, 210);
-  // Pune Shivajinagar -> Mumbai Borivali (175 km, 240 min)
-  insertRoute.run(punShv, bomBor, 175.0, 240);
-  // Mumbai Dadar -> Nashik CBS (165 km, 230 min)
-  insertRoute.run(bomDdr, nskCbs, 165.0, 230);
-  // Pune Swargate -> Kolhapur CBS (235 km, 300 min)
-  insertRoute.run(punSwg, kopCbs, 235.0, 300);
+    for (const r of routeDefs) {
+      await tx.run(
+        'INSERT INTO routes (source_station_id, destination_station_id, distance_km, est_minutes) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        r
+      );
+    }
 
-  // 4. Normalized Route Intermediate Waypoints / Stops
-  const insertStop = db.prepare(`
-    INSERT INTO route_stops (route_id, station_id, stop_sequence, distance_from_origin_km)
-    VALUES (?, ?, ?, ?)
-  `);
+    const getRouteId = async (srcId, dstId) => {
+      const row = await tx.get(
+        'SELECT route_id FROM routes WHERE source_station_id = ? AND destination_station_id = ?',
+        [srcId, dstId]
+      );
+      return row.route_id;
+    };
 
-  // Route 1 (Pune Swargate -> Mumbai Dadar): Intermediate stop at Lonavala
-  insertStop.run(1, lnvCtr, 1, 64.0);
-  // Route 2 (Mumbai Dadar -> Pune Swargate): Intermediate stop at Lonavala
-  insertStop.run(2, lnvCtr, 1, 86.0);
-  // Route 3 (Pune Shivajinagar -> Mumbai Borivali): Intermediate stop at Thane
-  insertStop.run(3, thnThn, 1, 145.0);
-  // Route 5 (Pune Swargate -> Kolhapur): Intermediate stop at Satara
-  insertStop.run(5, strCbs, 1, 112.0);
+    const r1 = await getRouteId(punSwg, bomDdr);
+    const r2 = await getRouteId(bomDdr, punSwg);
+    const r3 = await getRouteId(punShv, bomBor);
+    const r4 = await getRouteId(bomDdr, nskCbs);
+    const r5 = await getRouteId(punSwg, kopCbs);
 
-  // 5. Schedules
-  const insertSchedule = db.prepare(`
-    INSERT INTO schedules (route_id, bus_id, departure_time, arrival_time, base_fare, frequency)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `);
+    const stopDefs = [
+      [r1, lnvCtr, 1, 64.0],
+      [r2, lnvCtr, 1, 86.0],
+      [r3, thnThn, 1, 145.0],
+      [r5, strCbs, 1, 112.0]
+    ];
 
-  // Pune -> Mumbai departures
-  insertSchedule.run(1, 1, '07:30', '11:00', 380.0, 'Daily');
-  insertSchedule.run(1, 3, '10:00', '13:30', 420.0, 'Daily');
-  insertSchedule.run(1, 2, '17:00', '20:30', 550.0, 'Daily');
-  insertSchedule.run(1, 1, '20:30', '23:55', 390.0, 'Daily');
+    for (const st of stopDefs) {
+      await tx.run(
+        'INSERT INTO route_stops (route_id, station_id, stop_sequence, distance_from_origin_km) VALUES (?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        st
+      );
+    }
 
-  // Mumbai -> Pune departures
-  insertSchedule.run(2, 1, '06:00', '09:30', 380.0, 'Daily');
-  insertSchedule.run(2, 3, '14:30', '18:00', 420.0, 'Daily');
-  insertSchedule.run(2, 2, '21:00', '00:30', 550.0, 'Daily');
+    const scheduleDefs = [
+      [r1, bus1, '07:30', '11:00', 380.0, 'Daily'],
+      [r1, bus3, '10:00', '13:30', 420.0, 'Daily'],
+      [r1, bus2, '17:00', '20:30', 550.0, 'Daily'],
+      [r1, bus1, '20:30', '23:55', 390.0, 'Daily'],
+      [r2, bus1, '06:00', '09:30', 380.0, 'Daily'],
+      [r2, bus3, '14:30', '18:00', 420.0, 'Daily'],
+      [r2, bus2, '21:00', '00:30', 550.0, 'Daily'],
+      [r3, bus3, '08:15', '12:15', 460.0, 'Daily'],
+      [r4, bus4, '09:00', '12:50', 310.0, 'Daily'],
+      [r5, bus2, '13:00', '18:00', 520.0, 'Daily']
+    ];
 
-  // Pune -> Borivali
-  insertSchedule.run(3, 3, '08:15', '12:15', 460.0, 'Daily');
-
-  // Mumbai -> Nashik
-  insertSchedule.run(4, 4, '09:00', '12:50', 310.0, 'Daily');
-
-  // Pune -> Kolhapur
-  insertSchedule.run(5, 2, '13:00', '18:00', 520.0, 'Daily');
+    for (const sc of scheduleDefs) {
+      await tx.run(
+        'INSERT INTO schedules (route_id, bus_id, departure_time, arrival_time, base_fare, frequency) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
+        sc
+      );
+    }
+  });
 
   console.log('Seeding completed successfully with zero fake bookings or fake users.');
 }
@@ -129,5 +139,10 @@ function seedDatabase() {
 module.exports = { seedDatabase };
 
 if (require.main === module) {
-  seedDatabase();
+  seedDatabase()
+    .then(() => db.close())
+    .catch((err) => {
+      console.error('Seeding failed:', err);
+      process.exit(1);
+    });
 }
