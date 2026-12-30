@@ -1,8 +1,29 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "api/index.js": {
+      "includeFiles": "{index.html,app.js,styles-app.css,database/pg-schema.sql}"
+    }
+  },
   "rewrites": [
     {
       "source": "/api/:path*",
+      "destination": "/api"
+    },
+    {
+      "source": "/",
+      "destination": "/api"
+    },
+    {
+      "source": "/index.html",
+      "destination": "/api"
+    },
+    {
+      "source": "/app.js",
+      "destination": "/api"
+    },
+    {
+      "source": "/styles-app.css",
       "destination": "/api"
     }
   ]

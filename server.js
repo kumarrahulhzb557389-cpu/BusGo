@@ -41,8 +41,16 @@ app.use(express.json());
 // Serve static frontend files from workspace root
 app.use(express.static(path.join(__dirname)));
 
-app.get('/', (req, res) => {
-  res.sendFile(path.join(__dirname, 'index.html'));
+app.get(['/', '/index.html'], (req, res) => {
+  res.type('text/html; charset=utf-8').sendFile(path.join(__dirname, 'index.html'));
+});
+
+app.get('/app.js', (req, res) => {
+  res.type('application/javascript; charset=utf-8').sendFile(path.join(__dirname, 'app.js'));
+});
+
+app.get('/styles-app.css', (req, res) => {
+  res.type('text/css; charset=utf-8').sendFile(path.join(__dirname, 'styles-app.css'));
 });
 
 let dbReadyPromise = null;
