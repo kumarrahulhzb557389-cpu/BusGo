@@ -1,0 +1,2347 @@
+/* ==========================================================================
+   BusGo Modal System & Application Enhancements
+   Inherits design language, tokens, and glassmorphic styling from index.html
+   ========================================================================== */
+
+/* ── Modal Backdrop ── */
+.bg-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(15, 24, 47, 0.42);
+  -webkit-backdrop-filter: blur(12px);
+  backdrop-filter: blur(12px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: calc(20 * var(--u, 1px));
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bg-modal-backdrop.is-active {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ── Modal Window ── */
+.bg-modal {
+  position: relative;
+  width: min(840px, 94vw);
+  max-height: 88vh;
+  display: flex;
+  flex-direction: column;
+  background: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(40px) saturate(130%);
+  backdrop-filter: blur(40px) saturate(130%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 28px;
+  box-shadow: 
+    0 0 0 1px rgba(120, 145, 180, 0.2),
+    0 30px 70px rgba(15, 27, 49, 0.22);
+  transform: translateY(18px) scale(0.98);
+  transition: transform 0.35s cubic-bezier(0.16, 1, 0.3, 1);
+  overflow: hidden;
+  color: var(--ink);
+}
+
+.bg-modal-backdrop.is-active .bg-modal {
+  transform: translateY(0) scale(1);
+}
+
+/* ── Modal Header ── */
+.bg-modal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 22px 28px;
+  border-bottom: 1px solid rgba(221, 228, 238, 0.7);
+  background: rgba(255, 255, 255, 0.5);
+  flex-shrink: 0;
+}
+
+.bg-modal-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.bg-modal-title h2 {
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.03em;
+  color: var(--ink);
+  line-height: 1.2;
+}
+
+.bg-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  background: rgba(74, 120, 176, 0.12);
+  color: #2b568c;
+  border: 1px solid rgba(74, 120, 176, 0.25);
+}
+
+.bg-close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  border: 1px solid rgba(220, 230, 242, 0.9);
+  background: rgba(255, 255, 255, 0.8);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  color: var(--muted2);
+  transition: all 0.2s ease;
+}
+
+.bg-close-btn:hover {
+  background: #fff;
+  color: var(--ink);
+  transform: rotate(90deg);
+}
+
+/* ── Modal Body ── */
+.bg-modal-body {
+  padding: 26px 28px;
+  overflow-y: auto;
+  flex: 1;
+}
+
+/* ── Tab Bar ── */
+.bg-tabs {
+  display: flex;
+  gap: 8px;
+  background: rgba(221, 228, 238, 0.45);
+  padding: 5px;
+  border-radius: 999px;
+  margin-bottom: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+.bg-tab-btn {
+  flex: 1;
+  padding: 9px 18px;
+  border-radius: 999px;
+  border: none;
+  background: transparent;
+  color: var(--muted2);
+  font-size: 13.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.22s ease;
+  white-space: nowrap;
+}
+
+.bg-tab-btn.is-active {
+  background: #fff;
+  color: var(--ink);
+  box-shadow: 0 3px 12px rgba(15, 27, 49, 0.08);
+}
+
+/* ── Form Inputs ── */
+.bg-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 16px;
+  margin-bottom: 20px;
+}
+
+.bg-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bg-field label {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted2);
+  letter-spacing: -0.01em;
+}
+
+.bg-field input,
+.bg-field select,
+.bg-field textarea {
+  width: 100%;
+  padding: 11px 14px;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid rgba(206, 213, 224, 0.85);
+  border-radius: 12px;
+  font-size: 14px;
+  font-family: inherit;
+  color: var(--ink);
+  outline: none;
+  transition: all 0.2s ease;
+}
+
+.bg-field input:focus,
+.bg-field select:focus,
+.bg-field textarea:focus {
+  border-color: var(--accent);
+  background: #fff;
+  box-shadow: 0 0 0 3px rgba(74, 120, 176, 0.18);
+}
+
+/* ── Primary Action Button ── */
+.bg-btn-primary {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 13px 26px;
+  border-radius: 999px;
+  background: var(--cta);
+  color: #fff;
+  border: none;
+  font-size: 14.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: all 0.25s ease;
+  box-shadow: 0 6px 18px rgba(15, 27, 49, 0.18);
+  width: 100%;
+}
+
+.bg-btn-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 10px 24px rgba(15, 27, 49, 0.25);
+  background: #182845;
+}
+
+.bg-btn-primary:disabled {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* ── Route & Schedule Cards ── */
+.bg-schedule-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 14px;
+}
+
+.bg-schedule-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 16px 20px;
+  background: rgba(255, 255, 255, 0.7);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  border-radius: 16px;
+  transition: all 0.2s ease;
+}
+
+.bg-schedule-card:hover {
+  background: #fff;
+  border-color: rgba(74, 120, 176, 0.4);
+  box-shadow: 0 6px 20px rgba(15, 27, 49, 0.06);
+}
+
+.bg-schedule-time {
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bg-schedule-meta {
+  font-size: 12.5px;
+  color: var(--muted2);
+  margin-top: 3px;
+}
+
+.bg-schedule-price {
+  font-size: 17px;
+  font-weight: 700;
+  color: #173863;
+  text-align: right;
+}
+
+.bg-btn-sm {
+  padding: 8px 16px;
+  font-size: 12.5px;
+  border-radius: 999px;
+  background: var(--cta);
+  color: #fff;
+  border: none;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  margin-top: 6px;
+}
+
+.bg-btn-sm:hover {
+  background: var(--accent);
+}
+
+/* ── Interactive Seat Picker ── */
+.bg-seat-map-container {
+  margin: 18px 0;
+  padding: 18px;
+  background: rgba(230, 237, 246, 0.55);
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+
+.bg-seat-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 8px 12px;
+  max-width: 320px;
+  margin: 12px auto;
+}
+
+.bg-seat {
+  height: 40px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  border: 1px solid #c7d4e4;
+  background: #fff;
+  color: var(--ink);
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.bg-seat:nth-child(4n + 2) {
+  margin-right: 18px; /* Bus aisle spacing */
+}
+
+.bg-seat:hover:not(.is-booked) {
+  border-color: var(--accent);
+  transform: scale(1.05);
+}
+
+.bg-seat.is-selected {
+  background: var(--cta);
+  color: #fff;
+  border-color: var(--cta);
+}
+
+.bg-seat.is-booked {
+  background: #e2e7f0;
+  color: #9aa5b8;
+  border-color: #d1d9e6;
+  cursor: not-allowed;
+  text-decoration: line-through;
+}
+
+.bg-seat-legend {
+  display: flex;
+  justify-content: center;
+  gap: 18px;
+  font-size: 11.5px;
+  color: var(--muted2);
+  margin-top: 10px;
+}
+
+.bg-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bg-legend-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 4px;
+}
+
+/* ── Confirmed Ticket / Pass Card ── */
+.bg-ticket-pass {
+  background: linear-gradient(135deg, #ffffff 0%, #f4f8fd 100%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 20px;
+  padding: 24px;
+  box-shadow: 0 12px 36px rgba(15, 27, 49, 0.08);
+  position: relative;
+  overflow: hidden;
+  margin-top: 14px;
+}
+
+.bg-ticket-pass::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 6px;
+  background: linear-gradient(90deg, #1b2a44, #4a78b0, #78a2d1);
+}
+
+.bg-ticket-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  margin-bottom: 18px;
+}
+
+.bg-ticket-pnr {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: var(--ink);
+}
+
+.bg-ticket-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(130px, 1fr));
+  gap: 12px;
+  margin-bottom: 20px;
+}
+
+.bg-ticket-item span {
+  display: block;
+  font-size: 11px;
+  color: var(--muted2);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  font-weight: 600;
+}
+
+.bg-ticket-item b {
+  font-size: 14.5px;
+  color: var(--ink);
+  font-weight: 600;
+  margin-top: 2px;
+  display: block;
+}
+
+.bg-qr-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 18px;
+  background: rgba(230, 237, 246, 0.5);
+  border-radius: 14px;
+  border: 1px dashed #b9c8db;
+}
+
+.bg-qr-canvas {
+  width: 72px;
+  height: 72px;
+  background: #fff;
+  border-radius: 8px;
+  padding: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.06);
+}
+
+/* ── Pass Plan Cards ── */
+.bg-pass-plans-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 14px;
+  margin-bottom: 18px;
+}
+
+.bg-pass-plan-card {
+  background: rgba(255, 255, 255, 0.75);
+  border: 1.5px solid rgba(220, 230, 242, 0.85);
+  border-radius: 18px;
+  padding: 18px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  position: relative;
+}
+
+.bg-pass-plan-card:hover {
+  background: #fff;
+  border-color: var(--accent);
+  box-shadow: 0 8px 24px rgba(15, 27, 49, 0.08);
+}
+
+.bg-pass-plan-card.is-selected {
+  background: #fff;
+  border-color: var(--cta);
+  box-shadow: 0 0 0 2px var(--cta);
+}
+
+.bg-pass-price {
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--ink);
+  margin: 10px 0 6px;
+}
+
+.bg-pass-desc {
+  font-size: 12.5px;
+  color: var(--muted2);
+  line-height: 1.4;
+}
+
+/* ── AI Chatbot Drawer ── */
+.bg-ai-fab {
+  position: fixed;
+  bottom: calc(26 * var(--u, 1px));
+  right: calc(26 * var(--u, 1px));
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: calc(10 * var(--u, 1px)) calc(18 * var(--u, 1px));
+  border-radius: 999px;
+  background: rgba(15, 27, 49, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  color: #fff;
+  cursor: pointer;
+  box-shadow: 0 12px 32px rgba(11, 26, 50, 0.32);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bg-ai-fab:hover {
+  transform: translateY(-3px) scale(1.02);
+  background: #182845;
+  box-shadow: 0 16px 40px rgba(11, 26, 50, 0.4);
+}
+
+.bg-ai-fab-icon {
+  width: calc(34 * var(--u, 1px));
+  height: calc(34 * var(--u, 1px));
+  border-radius: 50%;
+  background: linear-gradient(135deg, #4a78b0, #7ca5d6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.bg-ai-fab-text {
+  font-size: calc(14 * var(--u, 1px));
+  font-weight: 550;
+  letter-spacing: -0.02em;
+}
+
+.bg-chat-drawer {
+  position: fixed;
+  bottom: calc(90 * var(--u, 1px));
+  right: calc(26 * var(--u, 1px));
+  width: min(410px, 92vw);
+  height: min(580px, 78vh);
+  background: rgba(255, 255, 255, 0.92);
+  -webkit-backdrop-filter: blur(40px) saturate(140%);
+  backdrop-filter: blur(40px) saturate(140%);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 24px;
+  box-shadow: 
+    0 0 0 1px rgba(120, 145, 180, 0.2),
+    0 24px 60px rgba(15, 27, 49, 0.22);
+  z-index: 95;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  transform: translateY(20px) scale(0.96);
+  opacity: 0;
+  pointer-events: none;
+  transition: all 0.3s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.bg-chat-drawer.is-open {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.bg-chat-header {
+  padding: 16px 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: rgba(255, 255, 255, 0.7);
+  border-bottom: 1px solid rgba(221, 228, 238, 0.8);
+}
+
+.bg-chat-messages {
+  flex: 1;
+  padding: 16px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bg-chat-bubble {
+  max-width: 84%;
+  padding: 11px 15px;
+  border-radius: 16px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+.bg-chat-bubble.bot {
+  background: #f1f5fa;
+  color: var(--ink);
+  align-self: flex-start;
+  border-bottom-left-radius: 4px;
+  border: 1px solid rgba(220, 230, 242, 0.8);
+}
+
+.bg-chat-bubble.bot p {
+  margin: 0 0 6px 0;
+}
+.bg-chat-bubble.bot p:last-child {
+  margin-bottom: 0;
+}
+
+.bg-chat-bubble.user {
+  background: var(--cta);
+  color: #fff;
+  align-self: flex-end;
+  border-bottom-right-radius: 4px;
+}
+
+.bg-chat-chips {
+  display: flex;
+  gap: 6px;
+  overflow-x: auto;
+  padding: 4px 16px 10px;
+  scrollbar-width: none;
+}
+
+.bg-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(221, 228, 238, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  font-size: 11.5px;
+  color: var(--ink);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.bg-chip:hover {
+  background: #fff;
+  border-color: var(--accent);
+}
+
+.bg-chat-input-row {
+  display: flex;
+  padding: 12px 16px;
+  gap: 8px;
+  background: rgba(255, 255, 255, 0.85);
+  border-top: 1px solid rgba(221, 228, 238, 0.8);
+}
+
+.bg-chat-input-row input {
+  flex: 1;
+  padding: 10px 14px;
+  border-radius: 999px;
+  border: 1px solid #d4dde8;
+  font-size: 13.5px;
+  outline: none;
+  font-family: inherit;
+}
+
+.bg-chat-input-row input:focus {
+  border-color: var(--accent);
+}
+
+.bg-chat-send {
+  width: 38px;
+  height: 38px;
+  border-radius: 50%;
+  border: none;
+  background: var(--cta);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+/* ── CodeAlpha Architecture Audit Tables ── */
+.bg-audit-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-size: 13px;
+}
+
+.bg-audit-table th,
+.bg-audit-table td {
+  padding: 10px 12px;
+  text-align: left;
+  border-bottom: 1px solid rgba(221, 228, 238, 0.8);
+}
+
+.bg-audit-table th {
+  background: rgba(230, 237, 246, 0.5);
+  font-weight: 600;
+  color: var(--muted2);
+}
+
+.bg-code-box {
+  background: #0f182f;
+  color: #79c0ff;
+  font-family: Consolas, monospace;
+  padding: 14px;
+  border-radius: 12px;
+  font-size: 12.5px;
+  overflow-x: auto;
+  line-height: 1.5;
+  margin: 10px 0;
+}
+
+/* ── Mobile responsiveness for modals ── */
+@media (max-width: 640px) {
+  .bg-modal {
+    width: 96vw;
+    border-radius: 20px;
+    max-height: 92vh;
+  }
+  .bg-modal-header {
+    padding: 16px 20px;
+  }
+  .bg-modal-body {
+    padding: 18px 20px;
+  }
+  .bg-ai-fab {
+    bottom: 16px;
+    right: 16px;
+  }
+  .bg-chat-drawer {
+    bottom: 74px;
+    right: 12px;
+    width: calc(100vw - 24px);
+    height: 72vh;
+  }
+}
+
+/* ==========================================================================
+   AUTHENTICATION UI: HEADER CLUSTER & MODAL STYLES
+   ========================================================================== */
+
+.auth-cluster {
+  display: flex;
+  align-items: center;
+  height: calc(67 * var(--u));
+  z-index: 3;
+}
+
+.auth-pill-group {
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  background: rgba(255, 255, 255, 0.78);
+  border: calc(1 * var(--u)) solid rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(calc(40 * var(--u)));
+  backdrop-filter: blur(calc(40 * var(--u)));
+  border-radius: 999px;
+  padding: calc(6 * var(--u)) calc(12 * var(--u));
+  box-shadow: 0 0 0 calc(1.3 * var(--u)) rgba(120, 145, 180, 0.2),
+              0 calc(2 * var(--u)) calc(10 * var(--u)) rgba(28, 52, 92, 0.05);
+  height: calc(67 * var(--u));
+}
+
+.auth-btn-link {
+  background: transparent;
+  border: none;
+  font-family: inherit;
+  font-size: calc(15 * var(--u));
+  font-weight: 570;
+  letter-spacing: -0.04em;
+  color: #202940;
+  cursor: pointer;
+  padding: calc(10 * var(--u)) calc(15 * var(--u));
+  border-radius: 999px;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.auth-btn-link:hover {
+  background: rgba(32, 41, 64, 0.08);
+  color: #0b1526;
+}
+
+.auth-btn-pill {
+  background: #1C345C;
+  color: #ffffff;
+  border: none;
+  font-family: inherit;
+  font-size: calc(14.5 * var(--u));
+  font-weight: 550;
+  letter-spacing: -0.03em;
+  padding: calc(10 * var(--u)) calc(20 * var(--u));
+  border-radius: 999px;
+  cursor: pointer;
+  box-shadow: 0 calc(4 * var(--u)) calc(12 * var(--u)) rgba(28, 52, 92, 0.22);
+  transition: transform 0.2s ease, background 0.2s ease;
+  white-space: nowrap;
+}
+
+.auth-btn-pill:hover {
+  background: #254271;
+  transform: translateY(-1px);
+}
+
+.auth-btn-user {
+  background: rgba(74, 120, 176, 0.12);
+  border: 1px solid rgba(74, 120, 176, 0.28);
+  color: #1c345c;
+  font-family: inherit;
+  font-size: calc(14 * var(--u));
+  font-weight: 600;
+  padding: calc(8 * var(--u)) calc(16 * var(--u));
+  border-radius: 999px;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  gap: calc(8 * var(--u));
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.auth-btn-user:hover {
+  background: rgba(74, 120, 176, 0.22);
+}
+
+.auth-btn-logout {
+  background: transparent;
+  border: 1px solid rgba(197, 48, 48, 0.2);
+  color: #b91c1c;
+  font-family: inherit;
+  font-size: calc(13 * var(--u));
+  font-weight: 600;
+  padding: calc(7 * var(--u)) calc(12 * var(--u));
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  white-space: nowrap;
+}
+
+.auth-btn-logout:hover {
+  background: rgba(220, 38, 38, 0.1);
+}
+
+/* ── Auth Modal Container & Views ── */
+.auth-modal-dialog {
+  width: min(490px, 94vw);
+}
+
+.auth-view-header {
+  margin-bottom: 20px;
+}
+
+.auth-view-header h3 {
+  font-size: 20px;
+  font-weight: 600;
+  color: var(--ink);
+  letter-spacing: -0.03em;
+  margin-bottom: 6px;
+}
+
+.auth-view-header p {
+  font-size: 13.5px;
+  color: var(--muted2);
+  line-height: 1.45;
+}
+
+.auth-alert {
+  padding: 12px 16px;
+  border-radius: 12px;
+  font-size: 13px;
+  line-height: 1.45;
+  margin-bottom: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.auth-alert-error {
+  background: rgba(254, 226, 226, 0.85);
+  border: 1px solid rgba(239, 68, 68, 0.35);
+  color: #991b1b;
+}
+
+.auth-alert-success {
+  background: rgba(209, 250, 229, 0.85);
+  border: 1px solid rgba(16, 185, 129, 0.35);
+  color: #065f46;
+}
+
+.auth-alert-info {
+  background: rgba(224, 242, 254, 0.85);
+  border: 1px solid rgba(56, 189, 248, 0.35);
+  color: #075985;
+}
+
+.auth-switch-text {
+  text-align: center;
+  margin-top: 18px;
+  font-size: 13.5px;
+  color: var(--muted2);
+}
+
+.auth-switch-text a {
+  color: #1C345C;
+  font-weight: 600;
+  text-decoration: underline;
+  cursor: pointer;
+  margin-left: 4px;
+}
+
+.auth-switch-text a:hover {
+  color: var(--cta);
+}
+
+.auth-preview-badge {
+  display: inline-block;
+  background: #f0fdf4;
+  border: 1px solid #86efac;
+  color: #166534;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 12px;
+  margin-top: 8px;
+  text-decoration: none;
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.auth-preview-badge:hover {
+  text-decoration: underline;
+}
+
+/* ── Google OAuth Integration ── */
+.auth-divider {
+  display: flex;
+  align-items: center;
+  text-align: center;
+  margin: 18px 0 14px;
+  color: var(--muted2);
+  font-size: 12px;
+  font-weight: 550;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+
+.auth-divider::before,
+.auth-divider::after {
+  content: '';
+  flex: 1;
+  border-bottom: 1px solid rgba(221, 228, 238, 0.9);
+}
+
+.auth-divider span {
+  padding: 0 12px;
+}
+
+.btn-google-auth {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: #ffffff;
+  color: #1f2937;
+  border: 1px solid rgba(209, 213, 219, 0.95);
+  padding: 11px 16px;
+  border-radius: 999px;
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 550;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  transition: all 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+  outline: none;
+}
+
+.btn-google-auth:hover {
+  background: #f9fafb;
+  border-color: rgba(156, 163, 175, 0.9);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.08);
+  transform: translateY(-1px);
+}
+
+.btn-google-auth:active {
+  transform: translateY(0);
+  background: #f3f4f6;
+}
+
+.btn-google-auth:disabled {
+  opacity: 0.65;
+  cursor: not-allowed;
+  transform: none;
+}
+
+.btn-google-auth .google-icon {
+  flex-shrink: 0;
+  width: 18px;
+  height: 18px;
+  display: block;
+}
+
+@keyframes google-btn-spin {
+  to { transform: rotate(360deg); }
+}
+
+/* ── Mobile menu adjustments for auth ── */
+@media (max-aspect-ratio: 1/1) {
+  .menu .auth-cluster {
+    position: relative;
+    left: auto !important;
+    top: auto !important;
+    right: auto !important;
+    width: 100%;
+    margin-top: calc(14 * var(--u));
+    display: flex;
+    height: auto;
+  }
+  .menu .auth-pill-group {
+    width: 100%;
+    justify-content: center;
+    height: auto;
+    padding: calc(8 * var(--u)) calc(12 * var(--u));
+    gap: calc(10 * var(--u));
+  }
+  .menu .auth-btn-link {
+    font-size: calc(16 * var(--u));
+    padding: calc(10 * var(--u)) calc(18 * var(--u));
+  }
+  .menu .auth-btn-pill {
+    font-size: calc(16 * var(--u));
+    padding: calc(10 * var(--u)) calc(22 * var(--u));
+  }
+}
+
+/* ==========================================================================
+   PHASE 1: REDESIGNED HOMEPAGE, MODERN SEARCH, BUS CARDS & DETAILS MODAL
+   ========================================================================== */
+
+/* ── Clean Static Application Layout ── */
+.page-redesign {
+  position: relative;
+  min-height: 100vh;
+  width: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: smooth;
+  background: #f4f6fa;
+  color: var(--ink);
+}
+
+.bg-static-backdrop {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100vh;
+  z-index: 0;
+  pointer-events: none;
+  background-color: #f4f6fa;
+  background-image: 
+    radial-gradient(at 0% 0%, rgba(220, 232, 247, 0.65) 0px, transparent 50%),
+    radial-gradient(at 100% 0%, rgba(230, 238, 249, 0.5) 0px, transparent 45%),
+    radial-gradient(at 50% 100%, rgba(240, 245, 252, 0.7) 0px, transparent 55%);
+}
+
+.bg-main-wrapper {
+  position: relative;
+  z-index: 2;
+  width: min(1280px, 94vw);
+  margin: 0 auto;
+  padding: 20px 0 100px;
+}
+
+/* ── Modern Glass Navigation Bar ── */
+.bg-modern-navbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 28px;
+  background: rgba(255, 255, 255, 0.88);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 999px;
+  box-shadow: 0 4px 24px rgba(15, 27, 49, 0.06), 0 1px 2px rgba(15, 27, 49, 0.04);
+  margin-bottom: 28px;
+  position: sticky;
+  top: 14px;
+  z-index: 50;
+  transition: all 0.25s ease;
+}
+
+.bg-nav-brand {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-decoration: none;
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 21px;
+  letter-spacing: -0.03em;
+}
+
+.bg-nav-brand-logo {
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: linear-gradient(135deg, #0F1B31 0%, #1E3A5F 100%);
+  border-radius: 10px;
+  color: #fff;
+  box-shadow: 0 4px 10px rgba(15, 27, 49, 0.2);
+}
+
+.bg-live-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(16, 185, 129, 0.12);
+  color: #059669;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  margin-left: 4px;
+}
+
+.bg-live-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  animation: bg-pulse-dot 2s infinite;
+}
+
+@keyframes bg-pulse-dot {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.8); }
+}
+
+.bg-nav-menu-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.bg-nav-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px;
+  border-radius: 999px;
+  font-size: 14px;
+  font-weight: 550;
+  color: var(--muted2);
+  text-decoration: none;
+  transition: all 0.2s ease;
+  cursor: pointer;
+  border: 1px solid transparent;
+}
+
+.bg-nav-link:hover, .bg-nav-link.is-active {
+  color: var(--ink);
+  background: rgba(230, 237, 246, 0.7);
+  border-color: rgba(203, 213, 225, 0.6);
+}
+
+.bg-nav-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* ── Hero & Welcome Header ── */
+.bg-hero-redesign {
+  padding: 24px 0 16px;
+}
+
+.bg-welcome-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.bg-user-greeting {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 14.5px;
+  font-weight: 550;
+  color: var(--muted2);
+  background: rgba(255, 255, 255, 0.7);
+  padding: 6px 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(221, 228, 238, 0.8);
+  box-shadow: 0 2px 6px rgba(15, 27, 49, 0.03);
+}
+
+.bg-user-avatar-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  background: var(--cta);
+  color: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.bg-hero-heading-block {
+  margin-bottom: 24px;
+}
+
+.bg-hero-title {
+  font-size: clamp(32px, 4.2vw, 52px);
+  font-weight: 750;
+  letter-spacing: -0.035em;
+  line-height: 1.12;
+  color: var(--ink);
+  margin: 0 0 8px 0;
+}
+
+.bg-hero-title span {
+  background: linear-gradient(135deg, #0F1B31 0%, #3B82F6 100%);
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+}
+
+.bg-hero-subtitle {
+  font-size: clamp(15px, 1.3vw, 17.5px);
+  color: var(--muted);
+  font-weight: 420;
+  line-height: 1.5;
+  max-width: 680px;
+  margin: 0;
+}
+
+/* ── Premium Modern Search Console Card ── */
+.bg-search-card {
+  background: rgba(255, 255, 255, 0.94);
+  -webkit-backdrop-filter: blur(30px);
+  backdrop-filter: blur(30px);
+  border: 1px solid rgba(255, 255, 255, 0.95);
+  border-radius: 26px;
+  padding: 24px 28px;
+  box-shadow: 
+    0 0 0 1px rgba(120, 145, 180, 0.15),
+    0 24px 60px rgba(15, 27, 49, 0.09);
+  margin-bottom: 32px;
+}
+
+.bg-search-grid {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr 1.1fr auto;
+  align-items: center;
+  gap: 12px;
+}
+
+.bg-search-field {
+  display: flex;
+  flex-direction: column;
+  background: #f8fafc;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 16px;
+  padding: 10px 16px;
+  transition: all 0.2s ease;
+  position: relative;
+}
+
+.bg-search-field:focus-within {
+  border-color: var(--accent);
+  background: #ffffff;
+  box-shadow: 0 0 0 4px rgba(74, 120, 176, 0.12);
+}
+
+.bg-field-label {
+  font-size: 11px;
+  font-weight: 650;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 4px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bg-field-select, .bg-field-input {
+  width: 100%;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--ink);
+  cursor: pointer;
+  padding: 2px 0;
+}
+
+.bg-field-select option {
+  color: var(--ink);
+  background: #fff;
+}
+
+.bg-swap-btn {
+  width: 44px;
+  height: 44px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 1.5px solid #e2e8f0;
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: all 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+  box-shadow: 0 4px 12px rgba(15, 27, 49, 0.06);
+  flex-shrink: 0;
+}
+
+.bg-swap-btn:hover {
+  background: var(--cta);
+  color: #fff;
+  border-color: var(--cta);
+  transform: rotate(180deg) scale(1.05);
+}
+
+.bg-date-field-wrapper {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.bg-date-chips {
+  display: flex;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.bg-date-chip {
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  background: #e2e8f0;
+  color: var(--muted2);
+  border: none;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.bg-date-chip:hover, .bg-date-chip.is-selected {
+  background: var(--accent);
+  color: #fff;
+}
+
+.bg-btn-search-main {
+  height: 58px;
+  padding: 0 32px;
+  background: linear-gradient(135deg, #0F1B31 0%, #1E3A5F 100%);
+  color: #ffffff;
+  border: none;
+  border-radius: 16px;
+  font-family: inherit;
+  font-size: 16px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: pointer;
+  box-shadow: 0 10px 24px rgba(15, 27, 49, 0.2);
+  transition: all 0.25s ease;
+  white-space: nowrap;
+}
+
+.bg-btn-search-main:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 14px 30px rgba(15, 27, 49, 0.26);
+  background: linear-gradient(135deg, #1A2E50 0%, #2A4D7E 100%);
+}
+
+.bg-btn-search-main:active {
+  transform: translateY(0);
+}
+
+/* ── Bus Category Filter Bar ── */
+.bg-filter-section {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 24px;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.bg-category-pills {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  max-width: 100%;
+}
+
+.bg-category-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.85);
+  border: 1px solid rgba(221, 228, 238, 0.9);
+  color: var(--muted2);
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.2s ease;
+  box-shadow: 0 2px 6px rgba(15, 27, 49, 0.02);
+}
+
+.bg-category-pill:hover {
+  background: #ffffff;
+  color: var(--ink);
+  border-color: #cbd5e1;
+}
+
+.bg-category-pill.is-active {
+  background: var(--cta);
+  color: #ffffff;
+  border-color: var(--cta);
+  box-shadow: 0 4px 14px rgba(15, 27, 49, 0.15);
+}
+
+.bg-sort-control {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13.5px;
+  font-weight: 550;
+  color: var(--muted2);
+}
+
+.bg-sort-select {
+  padding: 7px 14px;
+  border-radius: 10px;
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+  outline: none;
+  cursor: pointer;
+}
+
+/* ── Live Bus Listing Results Section ── */
+.bg-results-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 18px;
+}
+
+.bg-results-count {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bg-results-count span {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--muted2);
+}
+
+.bg-bus-list-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+}
+
+/* ── Bus Card (Premium Redesign) ── */
+.bg-bus-card-redesign {
+  background: rgba(255, 255, 255, 0.95);
+  -webkit-backdrop-filter: blur(20px);
+  backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  border-radius: 22px;
+  box-shadow: 
+    0 2px 12px rgba(15, 27, 49, 0.04),
+    0 12px 32px rgba(15, 27, 49, 0.06);
+  padding: 22px;
+  display: grid;
+  grid-template-columns: 280px 1fr 220px;
+  gap: 24px;
+  align-items: center;
+  transition: transform 0.25s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.25s ease;
+  position: relative;
+  overflow: hidden;
+}
+
+.bg-bus-card-redesign:hover {
+  transform: translateY(-3px);
+  box-shadow: 
+    0 4px 16px rgba(15, 27, 49, 0.06),
+    0 20px 48px rgba(15, 27, 49, 0.12);
+  border-color: rgba(74, 120, 176, 0.4);
+}
+
+/* Bus Card Image Box */
+.bg-card-photo-box {
+  position: relative;
+  width: 100%;
+  height: 180px;
+  border-radius: 16px;
+  overflow: hidden;
+  background: #e2e8f0;
+}
+
+.bg-card-exterior-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.4s ease;
+  display: block;
+}
+
+.bg-bus-card-redesign:hover .bg-card-exterior-img {
+  transform: scale(1.05);
+}
+
+.bg-card-badge-top {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  background: rgba(15, 27, 49, 0.78);
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.bg-card-rating-badge {
+  position: absolute;
+  bottom: 10px;
+  right: 10px;
+  background: #ffffff;
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 700;
+  padding: 4px 9px;
+  border-radius: 999px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.15);
+}
+
+.bg-card-rating-badge svg {
+  color: #f59e0b;
+}
+
+/* Bus Card Middle Info */
+.bg-card-info-box {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.bg-card-header-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bg-card-operator-title {
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--ink);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bg-verified-shield {
+  color: #2563eb;
+  display: inline-flex;
+}
+
+.bg-card-bus-type {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--muted2);
+  background: #f1f5f9;
+  padding: 3px 10px;
+  border-radius: 6px;
+}
+
+/* Timeline Route Corridor */
+.bg-card-timing-row {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px dashed #e2e8f0;
+  border-bottom: 1px dashed #e2e8f0;
+}
+
+.bg-card-time-block {
+  text-align: left;
+}
+
+.bg-card-time {
+  font-size: 20px;
+  font-weight: 750;
+  color: var(--ink);
+  letter-spacing: -0.02em;
+}
+
+.bg-card-station {
+  font-size: 12.5px;
+  font-weight: 550;
+  color: var(--muted);
+  max-width: 140px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bg-card-duration-track {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+}
+
+.bg-card-duration-pill {
+  font-size: 11px;
+  font-weight: 650;
+  color: var(--muted2);
+  background: #e2e8f0;
+  padding: 2px 10px;
+  border-radius: 999px;
+}
+
+.bg-card-track-line {
+  width: 100%;
+  height: 2px;
+  background: #cbd5e1;
+  position: relative;
+}
+
+.bg-card-track-line::before, .bg-card-track-line::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  transform: translateY(-50%);
+}
+
+.bg-card-track-line::before { left: 0; }
+.bg-card-track-line::after { right: 0; }
+
+/* Amenities Chips */
+.bg-card-amenities {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.bg-amenity-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--muted2);
+}
+
+.bg-amenity-item svg {
+  width: 14px;
+  height: 14px;
+  color: var(--accent);
+}
+
+/* Bus Card Right Action Box */
+.bg-card-action-box {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  text-align: right;
+  gap: 12px;
+  padding-left: 18px;
+  border-left: 1px solid #f1f5f9;
+}
+
+.bg-card-price-display {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.bg-card-fare-amount {
+  font-size: 28px;
+  font-weight: 800;
+  color: var(--ink);
+  letter-spacing: -0.03em;
+  line-height: 1;
+}
+
+.bg-card-fare-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  margin-top: 3px;
+}
+
+.bg-card-seats-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  font-weight: 650;
+  padding: 4px 10px;
+  border-radius: 8px;
+}
+
+.bg-card-seats-badge.is-available {
+  background: rgba(16, 185, 129, 0.12);
+  color: #047857;
+  border: 1px solid rgba(16, 185, 129, 0.25);
+}
+
+.bg-card-seats-badge.is-few {
+  background: rgba(245, 158, 11, 0.12);
+  color: #b45309;
+  border: 1px solid rgba(245, 158, 11, 0.25);
+}
+
+.bg-card-seats-badge.is-soldout {
+  background: rgba(239, 68, 68, 0.12);
+  color: #b91c1c;
+  border: 1px solid rgba(239, 68, 68, 0.25);
+}
+
+.bg-card-buttons-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.bg-btn-view-details {
+  width: 100%;
+  padding: 9px 16px;
+  border-radius: 12px;
+  background: #f1f5f9;
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  border: 1px solid #e2e8f0;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.bg-btn-view-details:hover {
+  background: #e2e8f0;
+  border-color: #cbd5e1;
+}
+
+.bg-btn-select-seats {
+  width: 100%;
+  padding: 11px 18px;
+  border-radius: 12px;
+  background: var(--cta);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 650;
+  border: none;
+  cursor: pointer;
+  box-shadow: 0 4px 12px rgba(15, 27, 49, 0.18);
+  transition: all 0.2s ease;
+}
+
+.bg-btn-select-seats:hover:not(:disabled) {
+  background: #1c2e4f;
+  transform: translateY(-1px);
+  box-shadow: 0 6px 16px rgba(15, 27, 49, 0.24);
+}
+
+.bg-btn-select-seats:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* ── Bus Details Modal (Requirement 4) ── */
+.bg-modal-bus-details {
+  width: min(920px, 95vw);
+  max-height: 92vh;
+}
+
+.bg-details-hero-banner {
+  position: relative;
+  width: 100%;
+  height: 240px;
+  border-radius: 20px 20px 0 0;
+  overflow: hidden;
+  background: #0f1b31;
+}
+
+.bg-details-banner-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  filter: brightness(0.85);
+}
+
+.bg-details-banner-overlay {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(180deg, rgba(15, 27, 49, 0.2) 0%, rgba(15, 27, 49, 0.85) 100%);
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  padding: 24px;
+  color: #ffffff;
+}
+
+.bg-details-bus-title {
+  font-size: 26px;
+  font-weight: 800;
+  letter-spacing: -0.02em;
+  margin: 0 0 6px 0;
+}
+
+.bg-details-bus-meta {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  font-size: 13.5px;
+  color: rgba(255, 255, 255, 0.85);
+  flex-wrap: wrap;
+}
+
+/* Interior Gallery */
+.bg-interior-gallery-section {
+  padding: 20px 28px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.bg-gallery-label {
+  font-size: 13px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+  margin-bottom: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bg-interior-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 14px;
+}
+
+.bg-interior-thumb-box {
+  position: relative;
+  height: 110px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: #e2e8f0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
+}
+
+.bg-interior-thumb-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 0.3s ease;
+}
+
+.bg-interior-thumb-box:hover .bg-interior-thumb-img {
+  transform: scale(1.08);
+}
+
+.bg-interior-caption {
+  position: absolute;
+  bottom: 0;
+  inset-inline: 0;
+  background: rgba(15, 27, 49, 0.75);
+  color: #fff;
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 3px 8px;
+  text-align: center;
+}
+
+/* Boarding & Dropping Timeline */
+.bg-stops-timeline-section {
+  padding: 20px 28px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.bg-timeline-track {
+  display: flex;
+  align-items: flex-start;
+  position: relative;
+  padding: 16px 0 8px;
+  overflow-x: auto;
+  gap: 24px;
+}
+
+.bg-timeline-stop {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  min-width: 120px;
+  position: relative;
+}
+
+.bg-timeline-node {
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #ffffff;
+  border: 3px solid var(--accent);
+  box-shadow: 0 0 0 3px rgba(74, 120, 176, 0.2);
+  margin-bottom: 8px;
+  z-index: 2;
+}
+
+.bg-timeline-node.is-origin {
+  border-color: #10b981;
+  box-shadow: 0 0 0 3px rgba(16, 185, 129, 0.2);
+}
+
+.bg-timeline-node.is-destination {
+  border-color: #ef4444;
+  box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.2);
+}
+
+.bg-stop-name {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.2;
+  margin-bottom: 3px;
+}
+
+.bg-stop-distance {
+  font-size: 11px;
+  font-weight: 550;
+  color: var(--muted);
+}
+
+/* Amenities Grid */
+.bg-amenities-full-section {
+  padding: 20px 28px;
+  border-bottom: 1px solid #f1f5f9;
+}
+
+.bg-amenities-grid-full {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+  gap: 12px;
+}
+
+.bg-amenity-card-full {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.bg-amenity-icon-bubble {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: rgba(74, 120, 176, 0.15);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ── Responsive Adjustments for Mobile & Tablet ── */
+@media (max-width: 980px) {
+  .bg-search-grid {
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .bg-swap-btn {
+    align-self: center;
+    margin: -6px 0;
+  }
+  .bg-bus-card-redesign {
+    grid-template-columns: 1fr;
+    gap: 18px;
+  }
+  .bg-card-photo-box {
+    height: 200px;
+  }
+  .bg-card-action-box {
+    border-left: none;
+    border-top: 1px solid #f1f5f9;
+    padding-left: 0;
+    padding-top: 16px;
+    align-items: stretch;
+    text-align: left;
+  }
+  .bg-card-price-display {
+    align-items: flex-start;
+  }
+  .bg-modern-navbar {
+    border-radius: 20px;
+    padding: 12px 18px;
+  }
+  .bg-nav-menu-links {
+    display: none; /* Accessible via mobile burger or quick links */
+  }
+}
+
+@media (max-width: 600px) {
+  .bg-passenger-inputs-grid {
+    grid-template-columns: 1fr !important;
+  }
+}
+
+@media (max-width: 768px) {
+  .bg-details-booking-grid {
+    grid-template-columns: 1fr !important;
+  }
+  .bg-details-hero-banner {
+    height: 190px !important;
+  }
+  .bg-details-bus-title {
+    font-size: 20px !important;
+  }
+  .bg-hero-title {
+    font-size: 32px !important;
+  }
+}
+
+/* ==========================================================================
+   PHASE 2: REALISTIC MULTI-SEAT BOOKING & PASSENGER ROSTER STYLES
+   ========================================================================== */
+
+/* Realistic Bus Layout Shell */
+.bg-bus-layout-shell {
+  background: #ffffff;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 20px;
+  padding: 18px;
+  box-shadow: 0 4px 16px rgba(15, 23, 42, 0.04);
+}
+
+.bg-bus-cockpit {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px;
+  background: #f8fafc;
+  border: 1px dashed #cbd5e1;
+  border-radius: 12px;
+  margin-bottom: 16px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #64748b;
+}
+
+.bg-bus-steering-wheel {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #475569;
+}
+
+/* Realistic 4-column seat grid with central aisle */
+.bg-seat-grid-realistic {
+  display: grid;
+  grid-template-columns: repeat(2, 42px) 24px repeat(2, 42px);
+  gap: 10px 6px;
+  justify-content: center;
+  margin: 16px auto;
+}
+
+.bg-seat-realistic {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  border-radius: 10px;
+  font-size: 12.5px;
+  font-weight: 700;
+  border: 1.5px solid #cbd5e1;
+  background: #ffffff;
+  color: #1e293b;
+  cursor: pointer;
+  transition: all 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+  user-select: none;
+}
+
+.bg-seat-realistic.is-available {
+  border-color: #93c5fd;
+}
+
+.bg-seat-realistic.is-available:hover {
+  border-color: #2563eb;
+  background: #eff6ff;
+  transform: translateY(-2px);
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.18);
+}
+
+.bg-seat-realistic.is-selected {
+  background: #2563eb !important;
+  color: #ffffff !important;
+  border-color: #1d4ed8 !important;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.35);
+  transform: translateY(-2px);
+}
+
+.bg-seat-realistic.is-booked {
+  background: #f1f5f9 !important;
+  color: #94a3b8 !important;
+  border-color: #e2e8f0 !important;
+  cursor: not-allowed !important;
+  text-decoration: line-through;
+  opacity: 0.65;
+}
+
+.bg-seat-realistic.is-reserved {
+  background: #fef3c7 !important;
+  color: #d97706 !important;
+  border-color: #f59e0b !important;
+  cursor: not-allowed !important;
+}
+
+.bg-bus-aisle-gap {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 9px;
+  color: #cbd5e1;
+  font-weight: 700;
+  letter-spacing: 1px;
+}
+
+/* Multi-Seat Status Legend */
+.bg-seat-legend-bar {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 14px;
+  font-size: 12px;
+  color: #475569;
+  background: #f8fafc;
+  padding: 10px 14px;
+  border-radius: 12px;
+  border: 1px solid #e2e8f0;
+  margin-top: 14px;
+}
+
+.bg-seat-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 600;
+}
+
+.bg-seat-legend-pill {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  border: 1.5px solid transparent;
+}
+
+/* Passenger Roster Form Cards */
+.bg-passenger-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin: 14px 0;
+  max-height: 380px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.bg-passenger-card {
+  background: #f8fafc;
+  border: 1.5px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 14px 16px;
+  transition: all 0.2s ease;
+}
+
+.bg-passenger-card:hover {
+  border-color: #cbd5e1;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.bg-passenger-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 10px;
+}
+
+.bg-passenger-seat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  background: #2563eb;
+  color: #fff;
+  border-radius: 9999px;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.bg-remove-seat-btn {
+  background: none;
+  border: none;
+  color: #94a3b8;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 6px;
+  border-radius: 6px;
+  transition: all 0.15s;
+}
+
+.bg-remove-seat-btn:hover {
+  color: #ef4444;
+  background: #fee2e2;
+}
+
+/* Live Dynamic Fare Summary */
+.bg-multiseat-fare-box {
+  background: linear-gradient(135deg, #f8fafc 0%, #f1f5f9 100%);
+  border: 1.5px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 14px 16px;
+  margin-top: 14px;
+}
+
+.bg-fare-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 13px;
+  color: #475569;
+  margin-bottom: 6px;
+}
+
+.bg-fare-total-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  border-top: 1.5px dashed #cbd5e1;
+  padding-top: 10px;
+  margin-top: 8px;
+}
+
+/* Multi-Passenger Confirmed Ticket Styling */
+.bg-confirmed-ticket-card {
+  background: #ffffff;
+  border: 2px solid #2563eb;
+  border-radius: 20px;
+  overflow: hidden;
+  box-shadow: 0 10px 25px -5px rgba(37, 99, 235, 0.15);
+  margin-top: 14px;
+}
+
+.bg-ticket-header {
+  background: linear-gradient(135deg, #1e3a8a 0%, #2563eb 100%);
+  color: #ffffff;
+  padding: 20px 24px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.bg-ticket-body {
+  padding: 24px;
+}
+
+.bg-passenger-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 14px;
+  font-size: 13px;
+}
+
+.bg-passenger-table th {
+  background: #f8fafc;
+  padding: 10px 14px;
+  text-align: left;
+  font-weight: 700;
+  color: #475569;
+  border-bottom: 2px solid #e2e8f0;
+}
+
+.bg-passenger-table td {
+  padding: 12px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+}
+
+
+
+
