@@ -11,8 +11,31 @@ const { OAuth2Client } = require('google-auth-library');
 
 const app = express();
 const PORT = process.env.PORT || 5000;
+const isProduction = process.env.NODE_ENV === 'production';
+const ENCRYPTION_KEY = process.env.BUSGO_ENCRYPTION_KEY;
+const HMAC_SECRET = process.env.BUSGO_HMAC_SECRET;
 
-app.use(cors());
+if (!/^[a-f0-9]{64}$/i.test(ENCRYPTION_KEY || '')) {
+  throw new Error('BUSGO_ENCRYPTION_KEY must be configured as 64 hexadecimal characters.');
+}
+if (!HMAC_SECRET || HMAC_SECRET.length < 32) {
+  throw new Error('BUSGO_HMAC_SECRET must be configured with at least 32 characters.');
+}
+
+const allowedOrigins = new Set(
+  (process.env.CORS_ALLOWED_ORIGINS || process.env.APP_BASE_URL || '')
+    .split(',')
+    .map(origin => origin.trim())
+    .filter(Boolean)
+);
+app.use(cors({
+  origin(origin, callback) {
+    if (!isProduction || !origin || allowedOrigins.has(origin)) {
+      return callback(null, true);
+    }
+    return callback(null, false);
+  }
+}));
 app.use(express.json());
 
 // Serve static frontend files from workspace root
@@ -26,9 +49,6 @@ seedDatabase();
    ========================================================================== */
 
 // 256-Bit Master Key loaded strictly from environment (.env)
-const ENCRYPTION_KEY = process.env.BUSGO_ENCRYPTION_KEY || 'd7899b7540a86c54294347d9acfd77b233a09fdbd96640419e3405eb33d4e8af';
-const HMAC_SECRET = process.env.BUSGO_HMAC_SECRET || 'BUSGO_CLOUD_HMAC_KEY_2026_SECURE_V4';
-
 /**
  * AES-256-GCM Authenticated Encryption for sensitive data at rest (e.g. ID proofs)
  */
@@ -1466,7 +1486,7 @@ app.post('/api/auth/forgot-password', async (req, res) => {
       `).run(resetToken, resetExpiresAt, user.user_id);
 
       emailResult = await sendPasswordResetEmail(user.email, user.name, resetToken);
-      if (!isEmailConfigured()) {
+      if (!emailResult.success && !isProduction && process.env.VERCEL !== '1') {
         const forwardedProto = (req.headers['x-forwarded-proto'] || '').split(',')[0].trim();
         const protocol = forwardedProto || req.protocol || 'http';
         const host = req.get('host');
@@ -1494,7 +1514,11 @@ app.post('/api/auth/forgot-password', async (req, res) => {
         sent: emailResult.success,
         preview_url: emailResult.previewUrl || null,
         reset_url: directResetUrl,
-        note: emailResult.note || null
+        note: emailResult.note || (
+          !emailResult.success
+            ? 'Email delivery is currently unavailable. Please try again later or contact support.'
+            : null
+        )
       }
     });
   } catch (err) {

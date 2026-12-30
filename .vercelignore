@@ -1,0 +1,10 @@
+.env
+.env.*
+!.env.example
+node_modules/
+.git/
+.vercel/
+database/*.db
+database/*.db-*
+database/*.sqlite*
+database/backups/

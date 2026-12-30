@@ -2,6 +2,12 @@ const { DatabaseSync } = require('node:sqlite');
 const path = require('path');
 const fs = require('fs');
 
+if (process.env.VERCEL === '1') {
+  throw new Error(
+    'BusGo cannot use its local SQLite database on Vercel. A persistent hosted database adapter and verified data migration are required; no database file was opened or created.'
+  );
+}
+
 const DB_PATH = path.join(__dirname, 'busgo.db');
 
 // Ensure directory exists

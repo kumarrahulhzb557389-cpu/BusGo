@@ -331,7 +331,7 @@ async function runBusPassAudit() {
 
     // Verify updated hash in database matches new expiry date
     const renewedDbRow = db.prepare('SELECT * FROM bus_passes WHERE pass_number = ?').get(testPassNumber);
-    const expectedRenewedHash = crypto.createHmac('sha256', process.env.BUSGO_HMAC_SECRET || 'BUSGO_CLOUD_HMAC_KEY_2026_SECURE_V4')
+    const expectedRenewedHash = crypto.createHmac('sha256', process.env.BUSGO_HMAC_SECRET)
       .update(`${testPassNumber}:${testEmail}:${renewedDbRow.valid_until}:${renewedDbRow.pass_type}`)
       .digest('hex');
     assert(renewedDbRow.verification_hash === expectedRenewedHash, 'Cryptographic verification hash accurately recalculated on renewal');
