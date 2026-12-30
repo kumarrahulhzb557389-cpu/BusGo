@@ -41,6 +41,10 @@ app.use(express.json());
 // Serve static frontend files from workspace root
 app.use(express.static(path.join(__dirname)));
 
+app.get('/', (req, res) => {
+  res.sendFile(path.join(__dirname, 'index.html'));
+});
+
 let dbReadyPromise = null;
 function ensureDbReady() {
   if (!dbReadyPromise) {
@@ -3621,11 +3625,15 @@ async function startServer(portToTry) {
   });
 }
 
-if (require.main === module) {
+if (require.main === module && process.env.VERCEL !== '1') {
   startServer(PORT).catch((err) => {
     console.error('Failed to start BusGo server:', err);
     process.exit(1);
   });
 }
 
-module.exports = { app, startServer, ensureDbReady };
+app.app = app;
+app.startServer = startServer;
+app.ensureDbReady = ensureDbReady;
+
+module.exports = app;

@@ -2,7 +2,7 @@
   "name": "codealpa",
   "version": "1.0.0",
   "description": "",
-  "main": "server.js",
+  "main": "api/index.js",
   "engines": {
     "node": "24.x"
   },

@@ -1,2 +1,4 @@
-// Vercel routes API requests to this shared Express function.
-module.exports = require('../server').app;
+// Vercel serverless entry point for BusGo Express 5 application.
+const app = require('../server');
+
+module.exports = app;
